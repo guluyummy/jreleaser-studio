@@ -8,7 +8,7 @@ import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 import { SettingsModal } from './components/SettingsModal'
-import { SettingsProvider, useI18n } from './i18n'
+import { SettingsProvider, useI18n, type Dictionary } from './i18n'
 
 type LogEvent = {
   stream: string
@@ -104,6 +104,54 @@ type ScanProjectInfo = {
   repo: string | null
   name: string | null
   version: string | null
+}
+
+/** 后端 stage_artifact_with_clean_name 返回结构。 */
+type StagedArtifact = {
+  originalPath: string
+  stagedPath: string
+  cleanedFileName: string
+  wasRenamed: boolean
+}
+
+/**
+ * 产物文件名空格清洗：仅 basename 含空格时调后端命令复制到暂存目录，
+ * 返回替换后的路径列表与实际改名的记录；无空格原样返回不复制；
+ * 后端调用失败时静默保留原路径（由调用方按现有失败提示兜底）。
+ */
+async function stageArtifacts(projectDir: string, files: string[]): Promise<{ paths: string[]; staged: StagedArtifact[] }> {
+  const staged: StagedArtifact[] = []
+  const paths: string[] = []
+  for (const file of files) {
+    if (!baseName(file).includes(' ')) {
+      paths.push(file)
+      continue
+    }
+    try {
+      const result = await invoke<StagedArtifact>('stage_artifact_with_clean_name', {
+        projectDir,
+        sourcePath: file,
+      })
+      if (result.wasRenamed) {
+        staged.push(result)
+        paths.push(result.stagedPath)
+      } else {
+        paths.push(file)
+      }
+    } catch {
+      paths.push(file)
+    }
+  }
+  return { paths, staged }
+}
+
+/** 合并暂存记录：只保留仍在产物列表中的暂存路径，并追加本次新改名的（按路径去重）。 */
+function mergeStagedArtifacts(prev: StagedArtifact[], next: StagedArtifact[], mergedPaths: string[]): StagedArtifact[] {
+  const kept = prev.filter((s) => mergedPaths.includes(s.stagedPath))
+  for (const item of next) {
+    if (!kept.some((k) => k.stagedPath === item.stagedPath)) kept.push(item)
+  }
+  return kept
 }
 
 /**
@@ -501,10 +549,12 @@ function ProjectPage() {
   const [saveAttempted, setSaveAttempted] = useState(false)
   const [metaNotice, setMetaNotice] = useState('')
   const [dragOver, setDragOver] = useState(false)
+  // 含空格文件名经后端暂存改名后的记录：列表行下小字提示用（按暂存路径匹配）。
+  const [stagedArtifacts, setStagedArtifacts] = useState<StagedArtifact[]>([])
   // 拖拽事件是整窗事件且只注册一次：用 ref 镜像最新 projectDir/artifacts/词典，
   // 处理函数读 ref 而非闭包旧值，避免 stale closure，也不必随 config 变化反复注销重注册。
-  const dragContextRef = useRef({ projectDir: config.projectDir, artifacts: config.artifacts, tp })
-  dragContextRef.current = { projectDir: config.projectDir, artifacts: config.artifacts, tp }
+  const dragContextRef = useRef({ projectDir: config.projectDir, artifacts: config.artifacts, tp, stagedArtifacts })
+  dragContextRef.current = { projectDir: config.projectDir, artifacts: config.artifacts, tp, stagedArtifacts }
 
   function markTouched(key: keyof ProjectConfigState) {
     setTouchedKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
@@ -598,17 +648,24 @@ function ProjectPage() {
       if (!selected) return
       const files = (Array.isArray(selected) ? selected : [selected]).filter((p): p is string => typeof p === 'string' && Boolean(p))
       if (!files.length) return
+      const { paths, staged } = await stageArtifacts(config.projectDir, files)
       const merged = [...config.artifacts]
-      for (const f of files) {
+      for (const f of paths) {
         if (!merged.includes(f)) merged.push(f)
       }
       setConfigField({ artifacts: merged })
-      const outside = files.filter((f) => !relativeOrNull(config.projectDir, f))
-      setNotice(
-        outside.length
-          ? tp.artifactsAddedOutsideNotice(outside.length)
-          : tp.artifactsAddedNotice,
-      )
+      setStagedArtifacts((prev) => mergeStagedArtifacts(prev, staged, merged))
+      const firstStaged = staged[0]
+      const outside = paths.filter((f) => !relativeOrNull(config.projectDir, f))
+      if (firstStaged) {
+        setNotice(tp.artifactStagedNotice(baseName(firstStaged.originalPath), baseName(firstStaged.stagedPath)))
+      } else {
+        setNotice(
+          outside.length
+            ? tp.artifactsAddedOutsideNotice(outside.length)
+            : tp.artifactsAddedNotice,
+        )
+      }
     } catch (e) {
       setNotice(tp.artifactsAddFailedNotice(errMsg(e)))
     }
@@ -634,7 +691,7 @@ function ProjectPage() {
           setDragOver(false)
           return
         }
-        // drop
+        // drop（异步清洗含空格文件名后才合并进列表；用 ref 取最新值防连拖竞态）
         setDragOver(false)
         const accepted = payload.paths.filter(isArtifactPath)
         const ignored = payload.paths.length - accepted.length
@@ -642,29 +699,42 @@ function ProjectPage() {
           setNotice(texts.dragNeedFolder)
           return
         }
-        const fresh: string[] = []
+        const freshIn: string[] = []
         for (const file of accepted) {
-          if (!artifacts.includes(file) && !fresh.includes(file)) fresh.push(file)
+          if (!artifacts.includes(file) && !freshIn.includes(file)) freshIn.push(file)
         }
-        if (fresh.length === 0) {
+        if (freshIn.length === 0) {
           if (ignored > 0) setNotice(texts.dragIgnoredFiles(ignored))
           else setNotice(texts.artifactsAddedNotice)
           return
         }
         markTouched('artifacts')
         noteInteraction()
-        setConfigField({ artifacts: [...artifacts, ...fresh] })
-        dragContextRef.current = { ...dragContextRef.current, artifacts: [...artifacts, ...fresh] }
-        const outside = fresh.filter((f) => !relativeOrNull(projectDir, f))
-        if (outside.length > 0 && ignored > 0) {
-          setNotice(`${texts.artifactsAddedOutsideNotice(outside.length)} ${texts.dragIgnoredFiles(ignored)}`)
-        } else if (outside.length > 0) {
-          setNotice(texts.artifactsAddedOutsideNotice(outside.length))
-        } else if (ignored > 0) {
-          setNotice(texts.artifactsAddedAndIgnoredNotice(ignored))
-        } else {
-          setNotice(texts.artifactsAddedNotice)
-        }
+        void (async () => {
+          const latest = dragContextRef.current
+          const { paths, staged } = await stageArtifacts(latest.projectDir, freshIn)
+          const fresh: string[] = []
+          for (const file of paths) {
+            if (!latest.artifacts.includes(file) && !fresh.includes(file)) fresh.push(file)
+          }
+          const mergedArtifacts = [...latest.artifacts, ...fresh]
+          setConfigField({ artifacts: mergedArtifacts })
+          setStagedArtifacts((prev) => mergeStagedArtifacts(prev, staged, mergedArtifacts))
+          dragContextRef.current = { ...latest, artifacts: mergedArtifacts }
+          const firstStaged = staged[0]
+          const outside = fresh.filter((f) => !relativeOrNull(latest.projectDir, f))
+          if (firstStaged) {
+            setNotice(texts.artifactStagedNotice(baseName(firstStaged.originalPath), baseName(firstStaged.stagedPath)))
+          } else if (outside.length > 0 && ignored > 0) {
+            setNotice(`${texts.artifactsAddedOutsideNotice(outside.length)} ${texts.dragIgnoredFiles(ignored)}`)
+          } else if (outside.length > 0) {
+            setNotice(texts.artifactsAddedOutsideNotice(outside.length))
+          } else if (ignored > 0) {
+            setNotice(texts.artifactsAddedAndIgnoredNotice(ignored))
+          } else {
+            setNotice(texts.artifactsAddedNotice)
+          }
+        })()
       })
       .then((u) => {
         if (cancelled) u()
@@ -679,6 +749,7 @@ function ProjectPage() {
   function removeArtifact(abs: string) {
     noteInteraction()
     setConfigField({ artifacts: config.artifacts.filter((a) => a !== abs) })
+    setStagedArtifacts((prev) => prev.filter((s) => s.stagedPath !== abs))
   }
 
   function fillDefaultMeta() {
@@ -891,6 +962,7 @@ function ProjectPage() {
               <ul className="artifact-list">
                 {config.artifacts.map((abs) => {
                   const rel = relativeOrNull(config.projectDir, abs)
+                  const stagedRecord = stagedArtifacts.find((s) => s.stagedPath === abs)
                   return (
                     <li key={abs} className="artifact-row">
                       <File size={14} strokeWidth={1.7} />
@@ -898,12 +970,13 @@ function ProjectPage() {
                         <span className="artifact-name">{baseName(abs)}</span>
                         <span className="artifact-path">{rel ? tp.artifactInFolder(rel) : tp.artifactOutside(abs)}</span>
                         {!rel && <span className="artifact-warn"><AlertTriangle size={12} /> {tp.artifactOutsideWarn}</span>}
+                        {stagedRecord && <span className="artifact-staged-note">{tp.artifactStagedNote}</span>}
                       </div>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeArtifact(abs)} aria-label={tp.removeArtifactLabel(baseName(abs))}>
                         <Trash2 size={13} strokeWidth={1.7} /> {tp.removeArtifact}
                       </button>
                     </li>
-      )
+                  )
                 })}
               </ul>
             )}
@@ -960,6 +1033,95 @@ type RunOutcome = { success: boolean; code: number | null; cancelled?: boolean }
 
 type RunReleaseResult = { success: boolean; code: number | null; cancelled?: boolean }
 
+/** 后端 check_github_repo_ready 返回结构（远端字段可为 null 表示未知）。 */
+type CheckRepoResult = {
+  status: string
+  hasGit: boolean
+  hasOrigin: boolean
+  repoExists: boolean | null
+  remoteHasMain: boolean | null
+  ready: boolean
+  httpCode?: number | null
+}
+
+/** 后端 ensure_github_repo_ready 返回结构。 */
+type EnsureRepoResult = {
+  status: string
+  repoCreated: boolean
+  gitInitialized: boolean
+  originAdded: boolean
+  initialCommitPushed: boolean
+  httpCode?: number | null
+}
+
+type SetupStepId = 'repo' | 'git' | 'origin' | 'branch'
+type SetupStepState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+
+type ProgressEventPayload = { step: string; state: string }
+
+function setupStepLabel(env: Dictionary['pipeline']['env'], step: SetupStepId): string {
+  switch (step) {
+    case 'repo':
+      return env.stepRepo
+    case 'git':
+      return env.stepGit
+    case 'origin':
+      return env.stepOrigin
+    case 'branch':
+      return env.stepBranch
+  }
+}
+
+function setupStateLabel(env: Dictionary['pipeline']['env'], state: SetupStepState): string {
+  switch (state) {
+    case 'running':
+      return env.stepRunning
+    case 'done':
+      return env.stepDone
+    case 'skipped':
+      return env.stepSkipped
+    case 'failed':
+      return env.stepFailed
+    default:
+      return env.stepWaiting
+  }
+}
+
+/** ensure 结果 status → 本地化文案（与 check 同风格的枚举映射）。 */
+function ensureStatusText(result: { status: string; httpCode?: number | null }, env: Dictionary['pipeline']['env']): string {
+  switch (result.status) {
+    case 'ok':
+      return env.statusOk
+    case 'no_token':
+      return env.statusNoToken
+    case 'invalid':
+      return env.statusInvalid
+    case 'forbidden':
+      return env.statusForbidden
+    case 'rate_limited':
+      return env.statusRateLimited
+    case 'network':
+      return env.statusNetwork
+    case 'http':
+      return env.statusHttp(String(result.httpCode ?? ''))
+    case 'git_failed':
+      return env.statusGitFailed
+    default:
+      return env.statusGeneric
+  }
+}
+
+/** 环境缺失项标签（按固定顺序）；远端未知时也据此决定「一键准备」是否可点。 */
+function repoMissingItems(state: CheckRepoResult | null, env: Dictionary['pipeline']['env']): string[] {
+  if (!state) return []
+  const missing: string[] = []
+  if (!state.hasGit) missing.push(env.missingGit)
+  if (!state.hasOrigin) missing.push(env.missingOrigin)
+  if (state.repoExists === false) missing.push(env.missingRepo)
+  if (state.remoteHasMain === false) missing.push(env.missingMain)
+  return missing
+}
+
 function PipelinePage() {
   const { t, locale } = useI18n()
   const tpl = t.pipeline
@@ -975,6 +1137,19 @@ function PipelinePage() {
   const [logOpen, setLogOpen] = useState(false)
   const [dismissedDiagIds, setDismissedDiagIds] = useState<Set<string>>(new Set())
   const logBoxRef = useRef<HTMLDivElement>(null)
+  // v0.2.0 环境状态区：只读检测结果、防抖重测、ensure 四步进度与结果提示。
+  const [envState, setEnvState] = useState<CheckRepoResult | null>(null)
+  const [envChecking, setEnvChecking] = useState(false)
+  const [ensuring, setEnsuring] = useState(false)
+  const [ensureNotice, setEnsureNotice] = useState('')
+  const [ensureError, setEnsureError] = useState('')
+  const [setupSteps, setSetupSteps] = useState<Record<SetupStepId, SetupStepState>>({
+    repo: 'waiting',
+    git: 'waiting',
+    origin: 'waiting',
+    branch: 'waiting',
+  })
+  const envRequestRef = useRef(0)
 
   useEffect(() => {
     let cancelled = false
@@ -992,6 +1167,87 @@ function PipelinePage() {
     const el = logBoxRef.current
     if (el && logOpen) el.scrollTop = el.scrollHeight
   }, [logs, logOpen])
+
+  // 监听 ensure 进度事件：各步开始/完成/跳过/失败实时驱动四步展示（未知 step/state 忽略）。
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    listen<ProgressEventPayload>('github-repo-setup-progress', (event) => {
+      if (cancelled) return
+      const { step, state } = event.payload
+      if (step !== 'repo' && step !== 'git' && step !== 'origin' && step !== 'branch') return
+      if (state !== 'running' && state !== 'done' && state !== 'skipped' && state !== 'failed') return
+      setSetupSteps((prev) => ({ ...prev, [step as SetupStepId]: state as SetupStepState }))
+    })
+      .then((u) => {
+        if (cancelled) u()
+        else unlisten = u
+      })
+      .catch(() => { /* 非桌面预览环境忽略事件监听 */ })
+    return () => { cancelled = true; unlisten?.() }
+  }, [])
+
+  // 环境状态防抖自检：projectDir/owner/repo 变化后 500ms 触发一次只读检测；
+  // 用请求序号丢弃过期响应，避免快速改名时旧结果覆盖新结果。
+  const refreshEnv = useCallback(async () => {
+    const requestId = (envRequestRef.current += 1)
+    if (!config.projectDir.trim()) {
+      setEnvState(null)
+      setEnvChecking(false)
+      return
+    }
+    setEnvChecking(true)
+    try {
+      const result = await invoke<CheckRepoResult>('check_github_repo_ready', {
+        projectDir: config.projectDir,
+        owner: config.owner,
+        repo: config.repo,
+      })
+      if (envRequestRef.current === requestId) setEnvState(result)
+    } catch {
+      // 只读检测不报错：异常时保持上一结果，清检测中状态（顶部仍可点一键准备重试）。
+      if (envRequestRef.current === requestId) setEnvChecking(false)
+      return
+    }
+    if (envRequestRef.current === requestId) setEnvChecking(false)
+  }, [config.projectDir, config.owner, config.repo])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void refreshEnv() }, 500)
+    return () => window.clearTimeout(timer)
+  }, [refreshEnv])
+
+  /**
+   * 一键准备：调 ensure 并按结果给提示；成功后刷新环境状态。
+   * 返回 true 表示环境已就绪（status === 'ok'），供发布前确认流程判断是否可继续。
+   */
+  async function runEnsure(): Promise<boolean> {
+    if (ensuring) return false
+    setEnsuring(true)
+    setEnsureError('')
+    setEnsureNotice('')
+    setSetupSteps({ repo: 'waiting', git: 'waiting', origin: 'waiting', branch: 'waiting' })
+    try {
+      const result = await invoke<EnsureRepoResult>('ensure_github_repo_ready', {
+        projectDir: config.projectDir,
+        owner: config.owner,
+        repo: config.repo,
+        isPublic: true,
+      })
+      if (result.status === 'ok') {
+        setEnsureNotice(tpl.env.successNotice)
+        await refreshEnv()
+        return true
+      }
+      setEnsureError(ensureStatusText(result, tpl.env))
+      return false
+    } catch (e) {
+      setEnsureError(`${tpl.env.statusGeneric} ${errMsg(e)}`)
+      return false
+    } finally {
+      setEnsuring(false)
+    }
+  }
 
   const diagnostics: ErrorDiagnostic[] = useMemo(() => {
     const all = translateErrors(logs.map((l) => l.line), 10, locale)
@@ -1040,6 +1296,17 @@ function PipelinePage() {
         : tpl.overallIdle
   const githubUrl = `https://github.com/${encodeURIComponent(config.owner.trim())}/${encodeURIComponent(config.repo.trim())}/releases`
   const showGitHubButton = Boolean(outcome?.success && !outcome.cancelled && runDryRun === false && config.owner.trim() && config.repo.trim())
+  const env = tpl.env
+  const ownerRepoFilled = Boolean(config.owner.trim() && config.repo.trim())
+  const missingItems = repoMissingItems(envState, env)
+  const envReady = Boolean(envState?.ready)
+  const envUnknown = Boolean(
+    envState
+    && !envState.ready
+    && envState.status !== 'ok'
+    && missingItems.length === 0,
+  )
+  const showSetupSteps = ensuring || Object.values(setupSteps).some((s) => s !== 'waiting')
 
   async function onCheck() {
     setChecking(true)
@@ -1055,11 +1322,36 @@ function PipelinePage() {
     }
   }
 
+  /**
+   * 发布前环境确认：状态未就绪且 owner/repo 已填时弹窗询问是否一键修复。
+   * 确认 → 先 ensure（失败则中止本次发布并提示）；拒绝 → 继续原流程；
+   * 弹窗不可用时跳过询问按原流程继续。返回 true 表示可继续本次运行。
+   */
+  async function confirmEnvReady(): Promise<boolean> {
+    if (envReady || !ownerRepoFilled) return true
+    const items = missingItems.length ? missingItems.join('、') : env.unknownStatus
+    let repair: boolean
+    try {
+      repair = await ask(env.confirmMessage(items), { title: env.confirmTitle, kind: 'warning' })
+    } catch {
+      setError(env.confirmUnavailable)
+      return true
+    }
+    if (!repair) return true
+    const ok = await runEnsure()
+    if (!ok) {
+      setError(env.abortedNotice)
+      return false
+    }
+    return true
+  }
+
   async function execute(dryRun: boolean) {
     if (!config.projectDir.trim()) {
       setError(dryRun ? tpl.needFolderDryRun : tpl.needFolderRelease)
       return
     }
+    if (!(await confirmEnvReady())) return
     setRunning(true)
     setCancelling(false)
     setOutcome(null)
@@ -1125,6 +1417,8 @@ function PipelinePage() {
       setError(tpl.needFolderRelease)
       return
     }
+    // 正式发布：先做环境确认（未就绪弹窗一键修复，失败中止），再保持原有二次确认语义。
+    if (!(await confirmEnvReady())) return
     try {
       const confirmed = await ask(
         tpl.releaseConfirmMessage(config.projectDir),
@@ -1151,6 +1445,63 @@ function PipelinePage() {
         <h3>{tpl.title}</h3>
         <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
 
+        <div className="env-status" aria-live="polite">
+          <div className="env-status-head">
+            <span className={envReady ? 'status-dot status-dot-ok' : envUnknown || missingItems.length ? 'status-dot status-dot-fail' : 'status-dot'} />
+            <strong className="env-status-title">{env.title}</strong>
+          </div>
+          {!config.projectDir.trim() ? (
+            <p className="field-hint">{env.noFolder}</p>
+          ) : envChecking ? (
+            <p className="status-line env-status-line" role="status"><Loader2 size={13} className="spin" />{env.checking}</p>
+          ) : envReady ? (
+            <p className="status-line env-status-line" role="status"><span className="status-dot status-dot-ok" />{env.ready}</p>
+          ) : (
+            <>
+              {missingItems.length > 0 && (
+                <p className="env-missing">
+                  <span className="env-missing-label">{env.missingLabel}</span>
+                  {missingItems.join('、')}
+                </p>
+              )}
+              {envUnknown && <p className="field-hint">{env.unknownStatus}</p>}
+              {!ownerRepoFilled && <p className="field-hint">{env.needOwnerRepo}</p>}
+            </>
+          )}
+          {config.projectDir.trim() && !envReady && (
+            <div className="form-actions env-action-row">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={ensuring || running || !ownerRepoFilled}
+                onClick={() => void runEnsure()}
+              >
+                {ensuring ? <Loader2 size={14} strokeWidth={1.7} className="spin" /> : <Rocket size={14} strokeWidth={1.7} />}
+                {ensuring ? env.actionRunning : env.action}
+              </button>
+            </div>
+          )}
+          {showSetupSteps && (
+            <div className="setup-steps" role="list" aria-label={env.stepsLabel}>
+              {(Object.keys(setupSteps) as SetupStepId[]).map((step) => {
+                const state = setupSteps[step]
+                const Icon = state === 'running' ? Loader2 : state === 'done' || state === 'skipped' ? Check : state === 'failed' ? XCircle : Clock
+                return (
+                  <div key={step} role="listitem" className={`setup-step setup-step-${state}`}>
+                    <span className="setup-step-icon" aria-hidden="true">
+                      <Icon size={13} strokeWidth={1.8} className={state === 'running' ? 'spin' : undefined} />
+                    </span>
+                    <span className="setup-step-label">{setupStepLabel(env, step)}</span>
+                    <span className="setup-step-state">{setupStateLabel(env, state)}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {ensureNotice && <p className="status-line" role="status"><span className="status-dot status-dot-ok" />{ensureNotice}</p>}
+          {ensureError && <p className="error-text" role="alert">{ensureError}</p>}
+        </div>
+
         <div className="pipeline-track" role="list" aria-label={tpl.stagesLabel}>
           {STAGE_IDS.map((id, i) => {
             const node = tpl.nodes[i]
@@ -1176,10 +1527,10 @@ function PipelinePage() {
         </p>
 
         <div className="form-actions save-row">
-          <button type="button" className="btn btn-primary btn-dry" disabled={running || !config.projectDir.trim()} onClick={() => void execute(true)}>
+          <button type="button" className="btn btn-primary btn-dry" disabled={running || ensuring || !config.projectDir.trim()} onClick={() => void execute(true)}>
             <Play size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.dryRun}
           </button>
-          <button type="button" className="btn btn-danger" disabled={running || !config.projectDir.trim()} onClick={() => void onPublish()}>
+          <button type="button" className="btn btn-danger" disabled={running || ensuring || !config.projectDir.trim()} onClick={() => void onPublish()}>
             <Send size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.release}
           </button>
           {running && (
@@ -1518,7 +1869,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.1.0 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.2.0 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">

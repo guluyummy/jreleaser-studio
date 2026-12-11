@@ -1,5 +1,6 @@
 mod config_io;
 mod github;
+mod repo_setup;
 mod runner;
 mod theme;
 mod vault;
@@ -19,6 +20,9 @@ pub fn run() {
             vault::get_secret,
             vault::delete_secret,
             github::verify_github_token,
+            repo_setup::ensure_github_repo_ready,
+            repo_setup::check_github_repo_ready,
+            repo_setup::stage_artifact_with_clean_name,
             runner::check_engine,
             runner::run_release,
             runner::cancel_release,

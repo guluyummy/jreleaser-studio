@@ -213,6 +213,30 @@ h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 700; color: var(--text
 .pipe-failed .pipe-state { color: var(--danger-text); border-color: var(--danger-border); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* v0.2.0 环境状态区 + 一键准备四步：Notion 扁平区块，颜色全部走变量 */
+.env-status { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-2); }
+.env-status-head { display: flex; align-items: center; gap: 8px; }
+.env-status-title { color: var(--text); font-size: 13px; font-weight: 600; }
+.env-status-line { margin-top: 8px; }
+.env-missing { margin-top: 8px; color: var(--text-2); font-size: 12.5px; line-height: 1.7; }
+.env-missing-label { color: var(--text); font-weight: 600; }
+.env-action-row { margin-top: 10px; }
+.setup-steps { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.setup-step { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--panel); color: var(--text-2); font-size: 12.5px; }
+.setup-step-icon { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--sidebar); color: var(--text-3); }
+.setup-step-label { flex: 1; min-width: 0; color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.setup-step-state { flex-shrink: 0; color: var(--text-2); font-size: 11.5px; }
+.setup-step-running { border-color: var(--pipe-running-border); background: var(--sidebar); }
+.setup-step-running .setup-step-icon { color: var(--text); border-color: var(--text-3); }
+.setup-step-running .setup-step-state { color: var(--text); font-weight: 600; }
+.setup-step-done, .setup-step-skipped { border-color: var(--success-border); }
+.setup-step-done .setup-step-icon, .setup-step-skipped .setup-step-icon { color: var(--success); border-color: var(--success-border); background: var(--success-bg); }
+.setup-step-done .setup-step-state, .setup-step-skipped .setup-step-state { color: var(--success); }
+.setup-step-failed { border-color: var(--danger-border); background: var(--danger-bg); }
+.setup-step-failed .setup-step-icon { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg-strong); }
+.setup-step-failed .setup-step-state { color: var(--danger-text); }
+.artifact-staged-note { color: var(--text-3); font-size: 11px; line-height: 1.6; }
 .log-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 
 /* 诊断卡片 */
