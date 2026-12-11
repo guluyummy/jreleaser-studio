@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# [注] CI 与 Windows 请优先使用跨平台脚本 `node scripts/download-jreleaser.mjs`
+#      （见 .github/workflows/release.yml；零额外依赖，不依赖 curl/unzip/python3）。
+#      本 .sh 保留供本地 Unix（macOS/Linux）使用，与 .mjs 行为一致：默认最新版，
+#      可用 JRELEASER_VERSION 固定版本；Windows 的 Git Bash 仍可运行但非首选。
 # 下载最新版 JReleaser standalone 资产，解压到 src-tauri/resources/jreleaser/
 # 支持：macOS (Darwin) arm64/x86_64、Windows (MINGW/MSYS/CYGWIN/PowerShell Git-Bash) x86_64/aarch64
 # 不使用任何 token（公开 release 资产无需鉴权）。

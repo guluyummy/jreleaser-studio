@@ -37,6 +37,9 @@
   --diag-text: #89332C;
   --diag-close-hover-bg: rgba(255,255,255,0.55);
   --pipe-running-border: #B9B8B4;
+  --overlay: rgba(35,33,29,0.38);
+  --modal-shadow: 0 8px 28px rgba(35,33,29,0.16);
+  --select-min-width: 168px;
 
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--text);
@@ -80,6 +83,8 @@
   --diag-text: #E8B4AF;
   --diag-close-hover-bg: rgba(255,255,255,0.08);
   --pipe-running-border: #6B6A66;
+  --overlay: rgba(0,0,0,0.52);
+  --modal-shadow: 0 8px 28px rgba(0,0,0,0.42);
 }
 
 /* 深色下滚动条 thumb 与暗底同系，原生控件由 color-scheme 接管 */
@@ -233,4 +238,39 @@ h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 700; color: var(--text
   .sidebar nav { flex-direction: row; }
   .nav-item { justify-content: center; gap: 6px; padding: 0 6px; font-size: 12px; }
   .page-content { padding: 36px 20px 44px; }
+}
+
+/* 双语防溢出：按钮与控件文字不折行，节点标签完整可读 */
+.btn, .seg-btn, .nav-item, .settings-select, .pipe-label, .pipe-state { white-space: nowrap; }
+.pipe-label { overflow-wrap: normal; word-break: keep-all; }
+.pipe-sub { white-space: nowrap; }
+
+/* 侧栏底部：设置入口（与主菜单同风格）+ 版本行 */
+.sidebar-foot { display: flex; flex-direction: column; }
+.sidebar-settings { flex-shrink: 0; }
+.sidebar-foot .sidebar-footer { border-top: 1px solid var(--border-2); }
+
+/* 设置弹窗：Notion 极简，遮罩低透无模糊，本体跟随主题变量 */
+.settings-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--overlay); }
+.settings-modal { width: min(480px, 92vw); max-height: calc(100dvh - 40px); overflow-y: auto; padding: 20px 22px 16px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel); color: var(--text); box-shadow: var(--modal-shadow); }
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.settings-title { font-size: 15px; font-weight: 600; letter-spacing: -.2px; color: var(--text); }
+.settings-close { width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; }
+.settings-close:hover { background: var(--hover); color: var(--text); }
+.settings-close:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 0; border-top: 1px solid var(--border-2); }
+.settings-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.settings-label { font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; }
+.settings-desc { font-size: 12px; line-height: 1.6; color: var(--text-2); overflow-wrap: break-word; }
+.settings-select { height: 32px; min-width: var(--select-min-width); flex-shrink: 0; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; white-space: nowrap; outline: none; cursor: pointer; }
+.settings-select:focus { border-color: var(--text-2); }
+.settings-foot { padding-top: 12px; border-top: 1px solid var(--border-2); color: var(--text-3); font-size: 11.5px; line-height: 1.7; }
+
+@media (max-width: 850px) {
+  .settings-select { min-width: 152px; }
+}
+@media (max-width: 600px) {
+  .sidebar-foot { margin-top: 10px; }
+  .settings-row { flex-wrap: wrap; }
+  .settings-select { min-width: 152px; }
 }

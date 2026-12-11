@@ -1,23 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 /**
- * 系统深色模式接口（前端侧）。
+ * 系统深色模式接口（前端侧）+ 外观偏好解析。
  *
- * 信号优先级（冲突时高优先级覆盖低优先级）：
+ * 系统信号优先级（跟随系统时 assumed）：
  *   1. 后端命令 invoke('get_system_theme') 的返回值 —— 启动真值，
  *      来自 Tauri 原生 Window::theme()，与系统外观同源。
  *   2. 后端事件 listen('system-theme-changed') —— 系统外观变化
- *      时 Rust 侧 WindowEvent::ThemeChanged 转发，前端实时更新。
+ *      时 Rust 侧 WindowEvent::ThemeChanged 转发。
  *   3. window.matchMedia('(prefers-color-scheme: dark)') —— 桌面
- *      WebView 内的兜底信号，仅当 Tauri 命令/事件不可用（非桌面
- *      预览、事件漏报）时生效；一旦 1/2 给出值即不再靠它纠正。
+ *      WebView 内的兜底信号；Tauri 信号已给出值后不再靠它纠正。
  *
- * 返回值 'light' | 'dark'；App 层据此在 <html> 上设置
- * data-theme 并同步 style.colorScheme，CSS 变量随之切换。
+ * 外观偏好（设置弹窗）：AppearancePreference = system | light | dark。
+ * 解析优先级：手动 light/dark 覆盖 > 跟随系统（上面三路系统信号）。
+ * 手动选择期间系统事件只更新内部真值缓存，切回 system 时立即按
+ * 当前系统真值刷新 data-theme。后端 theme 接口契约不变。
  */
 export type SystemTheme = 'light' | 'dark'
+export type AppearancePreference = 'system' | SystemTheme
 
 export const SYSTEM_THEME_CHANGED_EVENT = 'system-theme-changed'
 
@@ -37,39 +39,43 @@ export function applySystemTheme(theme: SystemTheme): void {
   document.documentElement.style.colorScheme = theme
 }
 
-export function useSystemTheme(): SystemTheme {
-  // 初始值：先用媒体查询兜底，避免桌面端首帧等 invoke 时界面先闪错主题。
-  const [theme, setTheme] = useState<SystemTheme>(() => mediaTheme())
-  // Tauri 信号（命令/事件）是否已给出过值；给过之后媒体查询兜底不再覆盖。
+/**
+ * 订阅系统主题信号并解析偏好优先级，写入 <html data-theme>。
+ * 返回当前生效主题。original useSystemTheme 保持兼容封装（system 偏好）。
+ */
+export function useAppearance(preference: AppearancePreference): { resolvedTheme: SystemTheme; systemTheme: SystemTheme } {
+  const [systemTheme, setSystemTheme] = useState<SystemTheme>(() => mediaTheme())
   const [tauriReady, setTauriReady] = useState(false)
+  const systemRef = useRef<SystemTheme>(systemTheme)
+  systemRef.current = systemTheme
 
-  // 第一优先级：启动时 invoke 读取系统主题真值。
+  // 第一优先级系统信号：启动时 invoke 读取系统主题真值。
   useEffect(() => {
     let cancelled = false
     invoke<string>('get_system_theme')
       .then((value) => {
         const next = normalize(value)
         if (!cancelled && next) {
-          setTheme(next)
+          setSystemTheme(next)
           setTauriReady(true)
         }
       })
       .catch(() => {
-        // 非桌面预览环境（纯浏览器 vite dev）无此命令，保持媒体查询兜底值。
+        // 非桌面预览环境无此命令，保持媒体查询兜底值。
       })
     return () => {
       cancelled = true
     }
   }, [])
 
-  // 第二优先级：订阅后端转发事件，系统外观变化时实时更新。
+  // 第二优先级系统信号：后端转发事件，系统外观变化时实时更新真值缓存。
   useEffect(() => {
     let cancelled = false
     let unlisten: (() => void) | undefined
     listen<SystemTheme>(SYSTEM_THEME_CHANGED_EVENT, (event) => {
       const next = normalize(event.payload)
       if (next) {
-        setTheme(next)
+        setSystemTheme(next)
         setTauriReady(true)
       }
     })
@@ -86,23 +92,28 @@ export function useSystemTheme(): SystemTheme {
     }
   }, [])
 
-  // 第三优先级（兜底）：媒体查询变化。Tauri 信号已接管时不再覆盖——
-  // 避免 WebView 媒体信号与原生窗口信号不一致时反复抖动；
-  // 仅在还没拿到 Tauri 值时用它跟随系统（覆盖桌面预览场景）。
+  // 第三优先级兜底：媒体查询变化（Tauri 已接管时不再覆盖系统真值）。
   useEffect(() => {
     if (tauriReady) return
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const onChange = (e: MediaQueryListEvent) => {
-      setTheme(e.matches ? 'dark' : 'light')
+      setSystemTheme(e.matches ? 'dark' : 'light')
     }
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
   }, [tauriReady])
 
-  // 每次主题变化同步到 <html>: data-theme + colorScheme。
-  useEffect(() => {
-    applySystemTheme(theme)
-  }, [theme])
+  const resolvedTheme: SystemTheme = preference === 'system' ? systemTheme : preference
 
-  return theme
+  // 偏好解析写入文档：手动覆盖时忽略系统事件（只更新缓存，不改 data-theme 直到切回 system）。
+  useEffect(() => {
+    applySystemTheme(resolvedTheme)
+  }, [resolvedTheme])
+
+  return { resolvedTheme, systemTheme }
+}
+
+/** 兼容旧接口：等价于 useAppearance('system')，仅返回系统主题。 */
+export function useSystemTheme(): SystemTheme {
+  return useAppearance('system').resolvedTheme
 }
