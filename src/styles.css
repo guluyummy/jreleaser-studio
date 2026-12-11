@@ -275,3 +275,40 @@ h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 700; color: var(--text
   .settings-row { flex-wrap: wrap; }
   .settings-select { min-width: 152px; }
 }
+
+/* 左上角项目切换器：Notion 工作区切换器风格，白底/深色跟随变量 */
+.brand-wrap { position: relative; margin-bottom: 30px; }
+.brand-switcher { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; text-align: left; cursor: pointer; font: inherit; }
+.brand-switcher:hover { background: var(--hover); }
+.brand-switcher:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.brand-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-chevron { flex-shrink: 0; color: var(--text-3); }
+.switcher-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; width: calc(100% + 16px); min-width: 200px; max-height: min(360px, calc(100dvh - 120px)); overflow-y: auto; padding: 6px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); box-shadow: var(--modal-shadow); }
+.switcher-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.switcher-item { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.switcher-item:hover { background: var(--hover); }
+.switcher-item-active { background: var(--hover); }
+.switcher-item-main { display: flex; align-items: flex-start; gap: 6px; flex: 1; min-width: 0; padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.switcher-item-check { display: grid; place-items: center; width: 16px; height: 18px; flex-shrink: 0; color: var(--success); }
+.switcher-item-meta { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.switcher-item-name { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switcher-item-dir { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switcher-remove { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; }
+.switcher-remove:hover { color: var(--danger); background: var(--danger-bg); }
+.switcher-remove:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.switcher-add { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 7px 8px; border: 0; border-top: 1px solid var(--border-2); border-radius: 0 0 6px 6px; background: transparent; color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; white-space: nowrap; }
+.switcher-add:hover { background: var(--hover); }
+.switcher-add:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.switcher-empty { padding: 8px; font-size: 12px; line-height: 1.6; color: var(--text-3); }
+.switcher-notice { padding: 8px; border-top: 1px solid var(--border-2); font-size: 11.5px; line-height: 1.6; color: var(--text-2); overflow-wrap: break-word; }
+
+/* 版本号 +0.0.1：输入框旁小按钮，不折行 */
+.version-row { display: flex; gap: 8px; align-items: center; }
+.version-row .token-input { flex: 1; min-width: 0; }
+.version-bump-btn { flex-shrink: 0; white-space: nowrap; }
+
+@media (max-width: 600px) {
+  .brand-wrap { margin-bottom: 16px; }
+}

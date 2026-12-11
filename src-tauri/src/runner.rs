@@ -86,45 +86,118 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// 定位内置 JReleaser 可执行文件。
+/// Windows 引擎文件名优先级：先 `.exe`、`.bat`（`.bat` 经 cmd.exe 执行，
+/// 见 `engine_command`），再裸名；顺序即命中优先级。
+#[cfg(windows)]
+const ENGINE_FILE_NAMES: &[&str] = &["jreleaser.exe", "jreleaser.bat", "jreleaser"];
+/// 非 Windows 只有裸名脚本。
+#[cfg(not(windows))]
+const ENGINE_FILE_NAMES: &[&str] = &["jreleaser"];
+
+/// 纯函数：由四个基准路径生成有序的引擎候选路径（去重保序），不做任何 IO。
+/// `resolve_engine` 只负责喂入真实基准并取首个存在者。
 ///
-/// 优先顺序：
-/// 1. Tauri 资源目录 `resource_dir()/jreleaser/bin/jreleaser[.exe|.bat]`（打包后）
-/// 2. 开发态回退：当前工作目录下的 `src-tauri/resources/jreleaser/bin/...`
-/// 3. 开发态兜底：相对当前可执行文件向上查找 `src-tauri/resources/...` 或 `resources/...`
-fn resolve_engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    let file_names: &[&str] = &["jreleaser", "jreleaser.exe", "jreleaser.bat"];
+/// 候选顺序：
+/// a) Tauri `resource_dir` 两种布局：`<resource_dir>/jreleaser/bin/...` 与
+///    `<resource_dir>/resources/jreleaser/bin/...`。后者是打包真实落点：
+///    `tauri.conf` 的 `bundle.resources = ["resources/jreleaser"]` 保留相对路径，
+///    打包后为 `Contents/Resources/resources/jreleaser/bin/jreleaser`，
+///    而 `resource_dir` 在 macOS 上即 `Contents/Resources`，故须多一层 `resources/`。
+/// b) 编译期 `env!("CARGO_MANIFEST_DIR")/resources/jreleaser/bin/...`：
+///    `tauri dev` 时绝对可靠（manifest dir 即 `src-tauri/`），与 cwd 无关；
+///    打包机器上该路径不存在时只是无效候选，无害。
+/// c) cwd 相对布局（保留）：`src-tauri/resources/jreleaser` 与 `resources/jreleaser`。
+/// d) exe 祖先向上 6 层，每层生成 `resources/jreleaser`、
+///    `src-tauri/resources/jreleaser`，以及 `.app` 布局的
+///    `Resources/resources/jreleaser`（exe 在 `Contents/MacOS/` 下时，
+///    向上走到 `Contents` 与 `.app` 两级均能命中打包落点）。
+fn engine_candidates(
+    resource_dir: Option<PathBuf>,
+    manifest_dir: PathBuf,
+    cwd: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut push_under = |base: PathBuf| {
-        for name in file_names {
+        for name in ENGINE_FILE_NAMES {
             candidates.push(base.join("bin").join(name));
         }
     };
 
-    if let Ok(resource_dir) = app.path().resource_dir() {
+    // a) Tauri 资源目录（打包后，含真实落点多一层 resources）
+    if let Some(resource_dir) = resource_dir {
         push_under(resource_dir.join("jreleaser"));
+        push_under(resource_dir.join("resources").join("jreleaser"));
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
+    // b) 编译期 manifest 目录（tauri dev 绝对可靠）
+    push_under(manifest_dir.join("resources").join("jreleaser"));
+
+    // c) cwd 相对布局
+    if let Some(cwd) = cwd {
         push_under(cwd.join("src-tauri").join("resources").join("jreleaser"));
         push_under(cwd.join("resources").join("jreleaser"));
     }
 
-    if let Ok(exe) = std::env::current_exe() {
+    // d) exe 向上 6 层祖先，含 .app 布局
+    if let Some(exe) = exe {
         let mut dir = exe.parent().map(Path::to_path_buf);
-        for _ in 0..5 {
+        for _ in 0..6 {
             if let Some(d) = dir.clone() {
                 push_under(d.join("resources").join("jreleaser"));
                 push_under(d.join("src-tauri").join("resources").join("jreleaser"));
+                push_under(d.join("Resources").join("resources").join("jreleaser"));
             }
             dir = dir.and_then(|d| d.parent().map(Path::to_path_buf));
         }
     }
 
+    // 去重保序：dev 布局下 manifest/cwd/exe 祖先常指向同一物理路径。
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|p| seen.insert(p.clone()));
     candidates
+}
+
+/// 命中后保证 Unix 下可执行：打包/解压可能丢失执行位，非 Windows 补 `0o755`。
+/// 已可执行则无操作；`.bat` / `.exe` 跳过；失败不阻断主流程（仅忽略）。
+fn ensure_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_batch_or_exe = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if is_batch_or_exe {
+            return;
+        }
+        let already_executable = std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+        if !already_executable {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// 定位内置 JReleaser 可执行文件（候选生成见 `engine_candidates`）。
+fn resolve_engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    let resource_dir = app.path().resource_dir().ok();
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cwd = std::env::current_dir().ok();
+    let exe = std::env::current_exe().ok();
+
+    let found = engine_candidates(resource_dir, manifest_dir, cwd, exe)
         .into_iter()
         .find(|p| p.is_file())
-        .ok_or_else(|| "未找到内置 JReleaser 可执行文件（bin/jreleaser[.exe|.bat]）".to_string())
+        .ok_or_else(|| "未找到内置 JReleaser 可执行文件（bin/jreleaser[.exe|.bat]）".to_string())?;
+    ensure_executable(&found);
+    Ok(found)
 }
 
 /// 根据候选可执行文件构造 `Command`（`.bat` 必须经 cmd.exe 执行）。
@@ -400,4 +473,140 @@ pub fn cancel_release() -> Result<CancelResult, String> {
         guard.start_kill().is_ok()
     };
     Ok(CancelResult { cancelled: killed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::engine_candidates;
+    use std::path::PathBuf;
+
+    fn has(candidates: &[PathBuf], expected: &str) -> bool {
+        candidates.iter().any(|p| p == &PathBuf::from(expected))
+    }
+
+    /// a) 打包后真实落点：resource_dir=.../Contents/Resources 时
+    ///    须包含 .../Contents/Resources/resources/jreleaser/bin/jreleaser
+    ///    （bundle.resources 保留相对路径造成的双层 resources）。
+    #[test]
+    fn packaged_layout_via_resource_dir() {
+        let resource_dir = PathBuf::from("/Applications/JReleaser Studio.app/Contents/Resources");
+        let manifest_dir = PathBuf::from("/build/src-tauri");
+        let c = engine_candidates(Some(resource_dir), manifest_dir, None, None);
+        // 旧布局（无双层 resources）也保留在列表中
+        #[cfg(windows)]
+        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        #[cfg(not(windows))]
+        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser"), "{c:?}");
+        // 打包真实落点（双层 resources）必须命中
+        #[cfg(windows)]
+        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        #[cfg(not(windows))]
+        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/resources/jreleaser/bin/jreleaser"), "{c:?}");
+        // 打包落点应排在旧布局之后、manifest 候选之前
+        let idx_double = c.iter().position(|p| p.ends_with("resources/jreleaser/bin/jreleaser") || p.ends_with("resources/jreleaser\\bin\\jreleaser.exe")).unwrap();
+        let idx_manifest = c.iter().position(|p| p.to_string_lossy().contains("/build/src-tauri")).unwrap();
+        assert!(idx_double < idx_manifest, "resource_dir 候选应优先于 manifest 候选: {c:?}");
+    }
+
+    /// b) tauri dev：manifest_dir 即 src-tauri 目录，与 cwd 无关也必须命中。
+    #[test]
+    fn dev_layout_via_manifest_dir() {
+        let manifest_dir = PathBuf::from("/Volumes/external/workplace/new/src-tauri");
+        let c = engine_candidates(None, manifest_dir, None, None);
+        #[cfg(windows)]
+        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        #[cfg(not(windows))]
+        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
+    }
+
+    /// c) cwd 保留两种相对布局；且没有 cwd 时不应凭空生成 cwd 候选。
+    #[test]
+    fn cwd_layouts_preserved() {
+        let manifest_dir = PathBuf::from("/tmp/manifest/src-tauri");
+        let with_cwd = engine_candidates(None, manifest_dir.clone(), Some(PathBuf::from("/work/proj")), None);
+        #[cfg(not(windows))]
+        {
+            assert!(has(&with_cwd, "/work/proj/src-tauri/resources/jreleaser/bin/jreleaser"), "{with_cwd:?}");
+            assert!(has(&with_cwd, "/work/proj/resources/jreleaser/bin/jreleaser"), "{with_cwd:?}");
+        }
+        let without = engine_candidates(None, manifest_dir, None, None);
+        assert!(!without.iter().any(|p| p.to_string_lossy().contains("/work/proj")), "{without:?}");
+    }
+
+    /// d-dev) exe 在 src-tauri/target/debug/ 下时，向上祖先应命中
+    ///      <proj>/src-tauri/resources/jreleaser/bin/jreleaser。
+    #[test]
+    fn dev_exe_ancestors_hit_project_resources() {
+        let manifest_dir = PathBuf::from("/elsewhere/src-tauri");
+        let exe = PathBuf::from("/Volumes/external/workplace/new/src-tauri/target/debug/jreleaser-desktop");
+        let c = engine_candidates(None, manifest_dir, None, Some(exe));
+        #[cfg(not(windows))]
+        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
+        #[cfg(windows)]
+        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+    }
+
+    /// d-app) exe 在 Contents/MacOS/ 下时，祖先 Contents 与 .app 两级都应能
+    ///      生成打包落点候选 .../Contents/Resources/resources/jreleaser/bin/jreleaser：
+    ///      - 祖先=.app 时靠 Resources/resources 布局；
+    ///      - 祖先=Contents 时靠 resources 布局（Contents/resources/... 不存在，但无害，
+    ///        真正命中点是 .app 那一级）。
+    #[test]
+    fn app_exe_ancestors_hit_packaged_layout() {
+        let manifest_dir = PathBuf::from("/build-machine/src-tauri");
+        let exe = PathBuf::from("/Applications/JReleaser Studio.app/Contents/MacOS/jreleaser-desktop");
+        let c = engine_candidates(None, manifest_dir, None, Some(exe));
+        #[cfg(not(windows))]
+        {
+            // 祖先=.app 的 Resources/resources 布局 = 真实落点
+            assert!(has(&c, "/Applications/JReleaser Studio.app/Resources/resources/jreleaser/bin/jreleaser"), "{c:?}");
+            // 祖先=Contents 的 resources 布局也在列表中（顺序在前但文件不存在，无害）
+            assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/resources/jreleaser/bin/jreleaser"), "{c:?}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(has(&c, "/Applications/JReleaser Studio.app/Resources/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+            assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        }
+    }
+
+    /// 文件名优先级：Windows 先 .exe 再 .bat 再裸名；非 Windows 只有裸名。
+    /// 同一基址下相邻候选断言相对顺序。
+    #[test]
+    fn engine_file_name_priority() {
+        let manifest_dir = PathBuf::from("/m/src-tauri");
+        let c = engine_candidates(None, manifest_dir, None, None);
+        #[cfg(windows)]
+        {
+            let exe = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.exe")).expect("exe candidate");
+            let bat = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.bat")).expect("bat candidate");
+            let bare = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser")).expect("bare candidate");
+            assert!(exe < bat && bat < bare, "{c:?}");
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
+            assert!(!has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+            assert!(!has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.bat"), "{c:?}");
+        }
+    }
+
+    /// 去重保序：dev 下 manifest 与 cwd/exe 祖先重合时同一路径只出现一次，
+    /// 且首次出现位置不变（不被后面的重复项顶掉优先级）。
+    #[test]
+    fn candidates_deduplicated_in_order() {
+        let manifest_dir = PathBuf::from("/p/src-tauri");
+        let exe = PathBuf::from("/p/src-tauri/target/debug/jreleaser-desktop");
+        let c = engine_candidates(None, manifest_dir.clone(), Some(PathBuf::from("/p")), Some(exe));
+        for (i, p) in c.iter().enumerate() {
+            assert!(c[i + 1..].iter().all(|q| q != p), "重复候选 {p:?}: {c:?}");
+        }
+        #[cfg(not(windows))]
+        {
+            let first = c.iter().position(|p| p == &PathBuf::from("/p/src-tauri/resources/jreleaser/bin/jreleaser")).unwrap();
+            // manifest 候选排在 cwd/exe 候选之前
+            let cwd_pos = c.iter().position(|p| p == &PathBuf::from("/p/resources/jreleaser/bin/jreleaser")).unwrap();
+            assert!(first < cwd_pos, "{c:?}");
+        }
+    }
 }

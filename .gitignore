@@ -12,3 +12,6 @@ src-tauri/resources/jreleaser/
 
 # Vitro 设计过程渲染图（本地保留，不入仓）
 icons-source/vitro/renders/
+
+# JReleaser 本次发布运行产物（本地保留，不入仓）
+out/

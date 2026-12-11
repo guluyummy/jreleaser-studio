@@ -24,6 +24,7 @@ pub fn run() {
             runner::cancel_release,
             config_io::read_project_config,
             config_io::write_project_config,
+            config_io::scan_project_info,
             theme::get_system_theme,
         ])
         .run(tauri::generate_context!())

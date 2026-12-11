@@ -5,7 +5,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openDialog, ask } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
-import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
+import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 import { SettingsModal } from './components/SettingsModal'
 import { SettingsProvider, useI18n } from './i18n'
@@ -48,6 +48,83 @@ type SharedState = {
 }
 
 const SharedContext = createContext<SharedState | null>(null)
+
+/* ---------------- 最近项目（localStorage）与项目切换 ---------------- */
+
+const RECENT_PROJECTS_KEY = 'jreleaser-studio.recentProjects'
+const CURRENT_PROJECT_DIR_KEY = 'jreleaser-studio.currentProjectDir'
+
+type RecentProject = {
+  projectDir: string
+  name: string
+  owner: string
+  repo: string
+  lastOpenedAt: number
+}
+
+function loadRecentProjects(): RecentProject[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PROJECTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is RecentProject =>
+        typeof item === 'object' && item !== null && typeof (item as RecentProject).projectDir === 'string',
+    )
+  } catch {
+    return []
+  }
+}
+
+function saveRecentProjects(list: RecentProject[]) {
+  try {
+    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(list))
+  } catch { /* 存储不可用时静默降级 */ }
+}
+
+function loadCurrentProjectDir(): string {
+  try {
+    return localStorage.getItem(CURRENT_PROJECT_DIR_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveCurrentProjectDir(dir: string) {
+  try {
+    if (dir) localStorage.setItem(CURRENT_PROJECT_DIR_KEY, dir)
+    else localStorage.removeItem(CURRENT_PROJECT_DIR_KEY)
+  } catch { /* 存储不可用时静默降级 */ }
+}
+
+/** 后端 scan_project_info 返回结构（字段均可空）。 */
+type ScanProjectInfo = {
+  owner: string | null
+  repo: string | null
+  name: string | null
+  version: string | null
+}
+
+/**
+ * 把版本字符串的最后一个数字段 +1：`1.0.0`→`1.0.1`，`1.2`→`1.3`，
+ * `1.0.0-SNAPSHOT`→`1.0.1-SNAPSHOT`（后缀原样保留），`v1`→`v2`；
+ * 空值填 `0.0.1`；无数字段时原样返回。
+ */
+function bumpVersion(version: string): string {
+  const trimmed = version.trim()
+  if (!trimmed) return '0.0.1'
+  // 最后一个数字段：从尾部向前找连续数字
+  let end = trimmed.length
+  while (end > 0 && !/[0-9]/.test(trimmed[end - 1])) end -= 1
+  if (end === 0) return trimmed
+  let start = end
+  while (start > 0 && /[0-9]/.test(trimmed[start - 1])) start -= 1
+  const current = Number.parseInt(trimmed.slice(start, end), 10)
+  if (Number.isNaN(current)) return trimmed
+  return `${trimmed.slice(0, start)}${current + 1}${trimmed.slice(end)}`
+}
+
 
 function useShared(): SharedState {
   const ctx = useContext(SharedContext)
@@ -186,6 +263,40 @@ function configFromParsed(parsed: unknown, projectDir: string): Partial<ProjectC
   }
   if (absArtifacts.length) patch.artifacts = absArtifacts
   return patch
+}
+
+/**
+ * 读取并解析项目目录下已有 `jreleaser.yml`，返回表单补丁与提示。
+ * 供 ProjectPage 的 onPickDir 与 AppShell 的项目切换器共用（切换器在左上角，
+ * 需要同样的「切换目录即回填」行为）；解析/读取失败只给提示，不改当前表单。
+ */
+async function loadExistingConfigShared(
+  dir: string,
+  texts: { noConfig: string; loaded: string; parseFailed: string; readFailed: string },
+): Promise<{
+  configExists: boolean
+  patch: Partial<ProjectConfigState> | null
+  notice: string
+}> {
+  try {
+    const content = await invoke<string | null>('read_project_config', { projectDir: dir })
+    if (content == null) {
+      return { configExists: false, patch: null, notice: texts.noConfig }
+    }
+    try {
+      const parsed = yamlLoad(content) as unknown
+      const patch = configFromParsed(parsed, dir)
+      return {
+        configExists: true,
+        patch: Object.keys(patch).length ? patch : null,
+        notice: texts.loaded,
+      }
+    } catch (e) {
+      return { configExists: true, patch: null, notice: texts.parseFailed + errMsg(e) }
+    }
+  } catch (e) {
+    return { configExists: false, patch: null, notice: texts.readFailed + errMsg(e) }
+  }
 }
 
 /* ---------------- 密钥管理页（保持第 2 步行为） ---------------- */
@@ -444,23 +555,15 @@ function ProjectPage() {
   async function loadExistingConfig(dir: string) {
     setLoadingConfig(true)
     try {
-      const content = await invoke<string | null>('read_project_config', { projectDir: dir })
-      if (content == null) {
-        setConfigExists(false)
-        setNotice(tp.noConfigNotice)
-        return
-      }
-      setConfigExists(true)
-      try {
-        const parsed = yamlLoad(content) as unknown
-        const patch = configFromParsed(parsed, dir)
-        setConfigField(patch)
-        setNotice(tp.configLoadedNotice)
-      } catch (e) {
-        setNotice(tp.configParseFailedNotice(errMsg(e)))
-      }
-    } catch (e) {
-      setNotice(tp.configReadFailedNotice(errMsg(e)))
+      const loaded = await loadExistingConfigShared(dir, {
+        noConfig: tp.noConfigNotice,
+        loaded: tp.configLoadedNotice,
+        parseFailed: tp.configParseFailedNotice(''),
+        readFailed: tp.configReadFailedNotice(''),
+      })
+      setConfigExists(loaded.configExists)
+      setNotice(loaded.notice)
+      if (loaded.patch) setConfigField(loaded.patch)
     } finally {
       setLoadingConfig(false)
     }
@@ -693,7 +796,18 @@ function ProjectPage() {
             </div>
             <div className="field">
               <label htmlFor="proj-version">{tp.versionLabel}</label>
-              <input id="proj-version" className="token-input" placeholder={tp.versionPlaceholder} value={config.version} onBlur={() => markTouched('version')} onChange={(e) => { noteInteraction(); setConfigField({ version: e.target.value }) }} />
+              <div className="version-row">
+                <input id="proj-version" className="token-input" placeholder={tp.versionPlaceholder} value={config.version} onBlur={() => markTouched('version')} onChange={(e) => { noteInteraction(); setConfigField({ version: e.target.value }) }} />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm version-bump-btn"
+                  title={tp.versionBumpTitle}
+                  aria-label={tp.versionBumpTitle}
+                  onClick={() => { setConfigField({ version: bumpVersion(config.version) }); markTouched('version'); noteInteraction() }}
+                >
+                  +0.0.1
+                </button>
+              </div>
               {!config.version.trim() && showFieldWarn('version') && <p className="field-hint field-hint-warn">{tp.versionWarn}</p>}
             </div>
           </div>
@@ -1182,14 +1296,215 @@ function AppShell() {
     [config, setConfigField, configExists],
   )
 
+  // 最近项目与当前目录（切换器状态）：localStorage 恢复，AppShell 持有以便左上角切换。
+  const [recentProjects, setRecentProjects] = useState<RecentProject[]>(() => loadRecentProjects())
+  const [switcherNotice, setSwitcherNotice] = useState('')
+  const configRef = useRef(config)
+  configRef.current = config
+  const switcherRef = useRef<HTMLDivElement>(null)
+
+  /** 记住一个项目到列表头部（同目录去重），并把扫到的回填展示名同步进列表。 */
+  const rememberProject = useCallback((dir: string, meta: { name: string; owner: string; repo: string }) => {
+    setRecentProjects((prev) => {
+      const rest = prev.filter((item) => item.projectDir !== dir)
+      const next = [{ projectDir: dir, name: meta.name, owner: meta.owner, repo: meta.repo, lastOpenedAt: Date.now() }, ...rest]
+      saveRecentProjects(next)
+      return next
+    })
+    saveCurrentProjectDir(dir)
+  }, [])
+
+  /**
+   * 共享切换逻辑：回填 projectDir → 读已有 jreleaser.yml 回填表单 →
+   * （可选）扫描本地项目并仅填空缺字段。ProjectPage 手动选目录的旧路径
+   * （onPickDir → loadExistingConfig）行为不变，切换器走本函数复用同一 loader。
+   */
+  const switchToProject = useCallback(
+    async (dir: string, opts: { scan: boolean }) => {
+      const texts = t.project
+      setConfigField({ projectDir: dir })
+      const loaded = await loadExistingConfigShared(dir, {
+        noConfig: texts.noConfigNotice,
+        loaded: texts.configLoadedNotice,
+        parseFailed: texts.configParseFailedNotice(''),
+        readFailed: texts.configReadFailedNotice(''),
+      })
+      setConfigExists(loaded.configExists)
+      if (loaded.patch) setConfigField(loaded.patch)
+      let notice = loaded.notice
+      let meta = { name: baseName(dir), owner: '', repo: '' }
+      if (opts.scan) {
+        try {
+          const info = await invoke<ScanProjectInfo>('scan_project_info', { projectDir: dir })
+          const current = configRef.current
+          const patch: Partial<ProjectConfigState> = {}
+          const filled: string[] = []
+          if (info.owner && !current.owner.trim()) { patch.owner = info.owner; filled.push(`owner=${info.owner}`) }
+          if (info.repo && !current.repo.trim()) { patch.repo = info.repo; filled.push(`repo=${info.repo}`) }
+          if (info.name && !current.name.trim()) { patch.name = info.name; filled.push(`name=${info.name}`) }
+          if (info.version && !current.version.trim()) { patch.version = info.version; filled.push(`version=${info.version}`) }
+          if (Object.keys(patch).length) setConfigField(patch)
+          meta = {
+            name: patch.name ?? current.name.trim() ?? baseName(dir),
+            owner: patch.owner ?? current.owner.trim(),
+            repo: patch.repo ?? current.repo.trim(),
+          }
+          notice = filled.length ? t.nav.scanNotice(filled.join(', ')) : t.nav.scanEmptyNotice
+        } catch (e) {
+          notice = t.nav.scanFailedNotice(errMsg(e))
+        }
+      } else {
+        const current = configRef.current
+        meta = {
+          name: current.name.trim() || baseName(dir),
+          owner: current.owner.trim(),
+          repo: current.repo.trim(),
+        }
+      }
+      rememberProject(dir, meta)
+      if (notice) setSwitcherNotice(notice)
+    },
+    [setConfigField, setConfigExists, rememberProject, t],
+  )
+
+  // 启动恢复：上次的当前目录若存在则静默回填（不扫描、不打扰表单里的手动输入）。
+  useEffect(() => {
+    const savedDir = loadCurrentProjectDir()
+    if (!savedDir || savedDir === configRef.current.projectDir) return
+    setConfigField({ projectDir: savedDir })
+    void loadExistingConfigShared(savedDir, {
+      noConfig: t.project.noConfigNotice,
+      loaded: t.project.configLoadedNotice,
+      parseFailed: t.project.configParseFailedNotice(''),
+      readFailed: t.project.configReadFailedNotice(''),
+    }).then((loaded) => {
+      setConfigExists(loaded.configExists)
+      if (loaded.patch) setConfigField(loaded.patch)
+    })
+    // 仅启动挂载时执行一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+
+  // 切换器菜单：点击外部关闭、Esc 关闭（菜单本身也要能键盘回归触发按钮）。
+  useEffect(() => {
+    if (!switcherOpen) return
+    function onPointerDown(event: PointerEvent) {
+      const root = switcherRef.current
+      if (root && event.target instanceof Node && !root.contains(event.target)) {
+        setSwitcherOpen(false)
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setSwitcherOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [switcherOpen])
+
+  /** 切换器：添加本地项目（选目录后扫描回填）。扫描失败不阻断选目录流程。 */
+  async function onAddProjectFromSwitcher() {
+    try {
+      const selected = await openDialog({ directory: true, multiple: false, title: t.project.folderLabel })
+      if (typeof selected !== 'string' || !selected) return
+      setSwitcherNotice('')
+      await switchToProject(selected, { scan: true })
+    } catch (e) {
+      setSwitcherNotice(t.project.chooseFolderFailedNotice(errMsg(e)))
+    }
+  }
+
+  function onRemoveRecentProject(projectDir: string) {
+    setRecentProjects((prev) => {
+      const removed = prev.find((item) => item.projectDir === projectDir)
+      const next = prev.filter((item) => item.projectDir !== projectDir)
+      saveRecentProjects(next)
+      if (removed) {
+        setSwitcherNotice(t.nav.projectRemovedNotice(removed.name || baseName(projectDir)))
+      }
+      return next
+    })
+    // 移除的若是当前项目：清当前目录记录（不改表单里的 projectDir，磁盘文件不动）
+    if (configRef.current.projectDir === projectDir) {
+      saveCurrentProjectDir('')
+    }
+  }
+
   return (
     <SharedContext.Provider value={shared}>
       <div className="app-shell">
         <aside className="sidebar flex flex-col">
           <div className="drag-region" data-tauri-drag-region />
-          <div className="brand flex items-center gap-3">
-            <span className="brand-icon"><Box size={21} strokeWidth={1.6} /></span>
-            <div><div className="brand-name">JReleaser</div><div className="brand-subtitle">Studio</div></div>
+          <div className="brand-wrap" ref={switcherRef}>
+            <button
+              type="button"
+              className="brand brand-switcher"
+              aria-haspopup="menu"
+              aria-expanded={switcherOpen}
+              aria-label={t.nav.switchProject}
+              title={t.nav.switchProject}
+              onClick={() => setSwitcherOpen((v) => !v)}
+            >
+              <span className="brand-icon"><Box size={21} strokeWidth={1.6} /></span>
+              <span className="brand-text">
+                <span className="brand-name">{config.projectDir ? (recentProjects.find((item) => item.projectDir === config.projectDir)?.name || baseName(config.projectDir)) : 'JReleaser'}</span>
+                <span className="brand-subtitle">{config.projectDir ? t.nav.currentProject : 'Studio'}</span>
+              </span>
+              <ChevronsUpDown size={14} strokeWidth={1.7} className="brand-chevron" />
+            </button>
+            {switcherOpen && (
+              <div className="switcher-menu" role="menu" aria-label={t.nav.switchProject}>
+                {recentProjects.length === 0 ? (
+                  <p className="switcher-empty">{t.nav.noRecentProjects}</p>
+                ) : (
+                  <ul className="switcher-list">
+                    {recentProjects.map((item) => {
+                      const isCurrent = item.projectDir === config.projectDir
+                      return (
+                        <li key={item.projectDir} className={isCurrent ? 'switcher-item switcher-item-active' : 'switcher-item'}>
+                          <button
+                            type="button"
+                            className="switcher-item-main"
+                            role="menuitem"
+                            aria-current={isCurrent ? 'true' : undefined}
+                            onClick={() => { setSwitcherOpen(false); void switchToProject(item.projectDir, { scan: false }) }}
+                          >
+                            <span className="switcher-item-check">{isCurrent ? <Check size={14} strokeWidth={1.8} /> : null}</span>
+                            <span className="switcher-item-meta">
+                              <span className="switcher-item-name">{item.name || baseName(item.projectDir)}</span>
+                              <span className="switcher-item-dir">{item.projectDir}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="switcher-remove"
+                            aria-label={t.nav.removeProject(item.name || baseName(item.projectDir))}
+                            title={t.nav.removeProject(item.name || baseName(item.projectDir))}
+                            onClick={() => onRemoveRecentProject(item.projectDir)}
+                          >
+                            <X size={13} strokeWidth={1.8} />
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+                <button
+                  type="button"
+                  className="switcher-add"
+                  role="menuitem"
+                  onClick={() => { setSwitcherOpen(false); void onAddProjectFromSwitcher() }}
+                >
+                  <Plus size={14} strokeWidth={1.7} /> {t.nav.addProject}
+                </button>
+                {switcherNotice && <p className="switcher-notice" role="status" aria-live="polite">{switcherNotice}</p>}
+              </div>
+            )}
           </div>
           <div className="nav-caption">{t.nav.caption}</div>
           <nav aria-label={t.nav.caption} className="flex flex-col gap-1">

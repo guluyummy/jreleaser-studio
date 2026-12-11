@@ -1,0 +1,26 @@
+project:
+  name: jreleaser-studio
+  version: 0.1.0
+  description: A cross-platform desktop GUI client for JReleaser
+  copyright: Copyright 2026 jreleaser-studio
+  authors:
+    - jreleaser-studio
+  license: MIT
+  links:
+    homepage: https://github.com/guluyummy/jreleaser-studio
+    documentation: https://github.com/guluyummy/jreleaser-studio#readme
+  languages:
+    java:
+      groupId: com.jreleaser-studio.myapp
+release:
+  github:
+    owner: guluyummy
+    name: jreleaser-studio
+    overwrite: true
+checksum:
+  algorithms:
+    - SHA-256
+distributions:
+  app:
+    artifacts:
+      - path: src-tauri/target/release/bundle/dmg/JReleaser Studio_0.1.0_aarch64.dmg
