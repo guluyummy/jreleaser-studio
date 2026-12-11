@@ -174,6 +174,8 @@ h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 700; color: var(--text
 .save-row { margin-top: 18px; }
 .inline-code { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--code-bg); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-all; }
 .artifact-block, .meta-block { margin-top: 22px; }
+.meta-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.meta-fill-btn { flex-shrink: 0; }
 .artifact-list { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .artifact-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--panel); color: var(--text-2); }
 .artifact-row > svg { margin-top: 2px; flex-shrink: 0; }

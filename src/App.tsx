@@ -294,6 +294,26 @@ function ProjectPage() {
   const [notice, setNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const [loadingConfig, setLoadingConfig] = useState(false)
+  // 红字提示时机（仅呈现层，不改校验与保存逻辑）：未交互过的字段不显示红字，字段失焦后为空才显示该字段红字。
+  // 保存按钮在漏填时为 disabled、无法真正点击触发提交，因此 saveAttempted 通过保存区 mousedown 设置，
+  // 并以「用户已改过任意字段」(hasInteracted) 作为次级触发信号；按钮禁用与漏填拦截语义保持不变。
+  const [touchedKeys, setTouchedKeys] = useState<Partial<Record<keyof ProjectConfigState, boolean>>>({})
+  const [hasInteracted, setHasInteracted] = useState(false)
+  const [saveAttempted, setSaveAttempted] = useState(false)
+  const [metaNotice, setMetaNotice] = useState('')
+
+  function markTouched(key: keyof ProjectConfigState) {
+    setTouchedKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
+    setHasInteracted(true)
+  }
+
+  function noteInteraction() {
+    setHasInteracted(true)
+  }
+
+  function showFieldWarn(key: keyof ProjectConfigState) {
+    return Boolean(touchedKeys[key] || saveAttempted)
+  }
 
   const generatedYaml = useMemo(() => {
     try {
@@ -309,14 +329,24 @@ function ProjectPage() {
   )
 
   const validation: string[] = []
-  if (!config.projectDir.trim()) validation.push('还没选项目目录 —— 请先选择项目文件夹')
-  if (!config.name.trim()) validation.push('项目名 name 不能为空')
-  if (!config.version.trim()) validation.push('版本号 version 不能为空')
-  if (!config.owner.trim()) validation.push('GitHub owner 不能为空')
-  if (!config.repo.trim()) validation.push('GitHub 仓库名 repo（YAML 字段 name）不能为空')
+  if (!config.projectDir.trim()) validation.push('还没选项目文件夹')
+  if (!config.name.trim()) validation.push('项目名不能为空')
+  if (!config.version.trim()) validation.push('版本号不能为空')
+  if (!config.owner.trim()) validation.push('仓库所有者不能为空')
+  if (!config.repo.trim()) validation.push('GitHub 仓库名不能为空')
   if (config.artifacts.length === 0) validation.push('还没添加任何产物文件')
 
-  const missingMeta = ENGINE_REQUIRED_META.filter(({ key }) => !String(config[key]).trim()).map((m) => m.label)
+  // 元数据字段的人话标签（仅展示用，内部字段名与生成逻辑不变）
+  const META_FIELD_LABELS: Partial<Record<keyof ProjectConfigState, string>> = {
+    javaGroupId: '项目标识（例如 com.example.myapp）',
+    copyright: '版权声明',
+    authors: '作者',
+    license: '许可证',
+    homepage: '主页链接',
+    documentation: '文档链接',
+  }
+  const missingMeta = ENGINE_REQUIRED_META.filter(({ key }) => !String(config[key]).trim()).map((m) => META_FIELD_LABELS[m.key] ?? m.label)
+  const showValidationSummary = hasInteracted || saveAttempted
 
   const canSave = validation.length === 0 && !saving
 
@@ -326,7 +356,7 @@ function ProjectPage() {
       const content = await invoke<string | null>('read_project_config', { projectDir: dir })
       if (content == null) {
         setConfigExists(false)
-        setNotice('该目录下暂无 jreleaser.yml，将作为新项目填写。')
+        setNotice('这个文件夹里还没有配置文件，将作为新项目填写。')
         return
       }
       setConfigExists(true)
@@ -334,9 +364,9 @@ function ProjectPage() {
         const parsed = yamlLoad(content) as unknown
         const patch = configFromParsed(parsed, dir)
         setConfigField(patch)
-        setNotice('已读取该目录下已有的 jreleaser.yml 并回填表单。')
+        setNotice('已读取这个文件夹里已有的配置文件并回填表单。')
       } catch (e) {
-        setNotice(`已有 jreleaser.yml 解析失败，未覆盖表单：${errMsg(e)}`)
+        setNotice(`已有配置文件解析失败，未覆盖表单：${errMsg(e)}`)
       }
     } catch (e) {
       setNotice(`读取已有配置失败：${errMsg(e)}`)
@@ -346,6 +376,7 @@ function ProjectPage() {
   }
 
   async function onPickDir() {
+    markTouched('projectDir')
     try {
       const selected = await openDialog({ directory: true, multiple: false, title: '选择项目目录' })
       if (typeof selected !== 'string' || !selected) return
@@ -362,6 +393,7 @@ function ProjectPage() {
       setNotice('请先选择项目目录，再添加产物文件。')
       return
     }
+    markTouched('artifacts')
     try {
       const selected = await openDialog({
         multiple: true,
@@ -380,8 +412,8 @@ function ProjectPage() {
       const outside = files.filter((f) => !relativeOrNull(config.projectDir, f))
       setNotice(
         outside.length
-          ? `已添加产物，但有 ${outside.length} 个文件不在项目目录内（见列表中的警告），保存时将按计算结果处理或需你确认路径。`
-          : '产物已添加，路径相对项目目录计算中。',
+          ? `已添加产物，但有 ${outside.length} 个文件不在项目文件夹内（见列表中的提示），保存前请确认路径。`
+          : '产物已添加。',
       )
     } catch (e) {
       setNotice(`添加产物失败：${errMsg(e)}`)
@@ -389,7 +421,28 @@ function ProjectPage() {
   }
 
   function removeArtifact(abs: string) {
+    noteInteraction()
     setConfigField({ artifacts: config.artifacts.filter((a) => a !== abs) })
+  }
+
+  // 一键填充常用默认值：仅经已有 setConfigField 写表单 state，且已填字段绝不覆盖。
+  // 只填许可证、版权声明、作者三项；主页、文档链接、项目标识留空跳过，不写假网址。
+  function fillDefaultMeta() {
+    const year = new Date().getFullYear()
+    const displayName = config.name.trim() || 'Your Name'
+    const patch: Partial<ProjectConfigState> = {}
+    if (!config.license.trim()) patch.license = 'MIT'
+    if (!config.copyright.trim()) patch.copyright = `Copyright ${year} ${displayName}`
+    if (!config.authors.trim()) patch.authors = 'Your Name'
+    const filledKeys = Object.keys(patch) as (keyof ProjectConfigState)[]
+    if (filledKeys.length) {
+      setConfigField(patch)
+      for (const key of filledKeys) markTouched(key)
+      setMetaNotice('已填入默认值，请改成你自己的信息。')
+    } else {
+      noteInteraction()
+      setMetaNotice('这几项都已经填好了。')
+    }
   }
 
   function switchToYaml() {
@@ -402,16 +455,16 @@ function ProjectPage() {
     try {
       const parsed = yamlLoad(yamlDraft) as unknown
       if (!parsed || typeof parsed !== 'object') {
-        setYamlError('YAML 解析结果不是配置对象，已保留当前表单不覆盖。请检查缩进与字段。')
+        setYamlError('解析结果不是配置内容，已保留当前表单不覆盖。请检查格式。')
         return
       }
       const patch = configFromParsed(parsed, config.projectDir)
       setConfigField(patch)
       setYamlError('')
-      setNotice('YAML 已应用并回填表单（distribution key 固定为 app，产物相对路径已拼回项目目录路径）。')
+      setNotice('已应用并回填表单，产物路径已按项目文件夹重新计算。')
       setView('form')
     } catch (e) {
-      setYamlError(`YAML 解析失败，已保留当前表单不覆盖：${errMsg(e)}`)
+      setYamlError(`解析失败，已保留当前表单不覆盖：${errMsg(e)}`)
     }
   }
 
@@ -425,7 +478,7 @@ function ProjectPage() {
     try {
       const target = `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml`
       if (configExists) {
-        const confirmed = await ask(`项目目录下已存在配置文件：\n${target}\n\n确定要覆盖它吗？`, { title: '覆盖确认', kind: 'warning' })
+        const confirmed = await ask(`项目文件夹里已存在配置文件：\n${target}\n\n确定要覆盖它吗？`, { title: '覆盖确认', kind: 'warning' })
         if (!confirmed) {
           setNotice('已取消覆盖，原文件未改动。')
           return
@@ -449,14 +502,14 @@ function ProjectPage() {
       <div className="panel view-switch-bar">
         <div>
           <h3>发布配置</h3>
-          <p className="panel-desc">填好项目与 GitHub 信息、添加产物后，右侧 YAML 实时生成；保存即写入项目目录的 jreleaser.yml（不含任何 Token）。</p>
+          <p className="panel-desc">填好项目与 GitHub 信息、添加产物后，保存会把配置写到所选项目文件夹里。</p>
         </div>
         <div className="segmented" role="tablist" aria-label="视图切换">
           <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} onClick={() => setView('form')}>
             可视化表单
           </button>
           <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} onClick={switchToYaml}>
-            YAML 源码预览
+          源码预览
           </button>
         </div>
       </div>
@@ -477,75 +530,82 @@ function ProjectPage() {
                 aria-label="当前项目目录"
               />
             </div>
-            {!config.projectDir && <p className="field-hint field-hint-warn">未选目录时，保存配置与正式发布都会被拦住。</p>}
-            {configExists && config.projectDir && <p className="field-hint">该目录已存在 jreleaser.yml，保存时会先弹窗确认覆盖。</p>}
+            {!config.projectDir && showFieldWarn('projectDir') && <p className="field-hint field-hint-warn">未选项目文件夹时，保存和发布都会被拦住，先选一个文件夹。</p>}
+            {configExists && config.projectDir && <p className="field-hint">这个文件夹里已有配置文件，保存时会先问你是否覆盖。</p>}
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="proj-name">项目名 name</label>
-              <input id="proj-name" className="token-input" placeholder="例如 app" value={config.name} onChange={(e) => setConfigField({ name: e.target.value })} />
-              {!config.name.trim() && <p className="field-hint field-hint-warn">必填：项目名为空时无法保存。</p>}
+              <label htmlFor="proj-name">项目名</label>
+              <input id="proj-name" className="token-input" placeholder="例如 app" value={config.name} onBlur={() => markTouched('name')} onChange={(e) => { noteInteraction(); setConfigField({ name: e.target.value }) }} />
+              {!config.name.trim() && showFieldWarn('name') && <p className="field-hint field-hint-warn">必填：项目名为空时无法保存。</p>}
             </div>
             <div className="field">
-              <label htmlFor="proj-version">版本号 version</label>
-              <input id="proj-version" className="token-input" placeholder="1.0.0" value={config.version} onChange={(e) => setConfigField({ version: e.target.value })} />
-              {!config.version.trim() && <p className="field-hint field-hint-warn">必填：版本号为空时无法保存（建议用 1.0.0，不要带 -SNAPSHOT）。</p>}
+              <label htmlFor="proj-version">版本号</label>
+              <input id="proj-version" className="token-input" placeholder="1.0.0" value={config.version} onBlur={() => markTouched('version')} onChange={(e) => { noteInteraction(); setConfigField({ version: e.target.value }) }} />
+              {!config.version.trim() && showFieldWarn('version') && <p className="field-hint field-hint-warn">必填：版本号为空时无法保存（建议填 1.0.0 这样的格式）。</p>}
             </div>
           </div>
 
           <div className="field">
-            <label htmlFor="proj-desc">描述 description（可选）</label>
-            <input id="proj-desc" className="token-input" placeholder="一句话介绍这个项目（留空则不写入配置）" value={config.description} onChange={(e) => setConfigField({ description: e.target.value })} />
+            <label htmlFor="proj-desc">描述（可选）</label>
+            <input id="proj-desc" className="token-input" placeholder="一句话介绍这个项目（留空则不写入配置）" value={config.description} onBlur={() => markTouched('description')} onChange={(e) => { noteInteraction(); setConfigField({ description: e.target.value }) }} />
           </div>
 
           <div className="field meta-block">
-            <label>项目元数据（引擎校验需要，留空不写入）</label>
-            <p className="field-hint">实测结论：只填上面四项时引擎配置校验会因缺少下方字段而拦下预演/发布（不是结构错误）。填齐后 Dry-Run 可完整通过校验阶段。保存本身不强制，先存后补也行。</p>
+            <div className="meta-head-row">
+              <label>项目元数据（可选，留空不写入）</label>
+              <button type="button" className="btn btn-ghost btn-sm meta-fill-btn" onClick={fillDefaultMeta} title="只填空着的许可证、版权声明和作者，主页、文档链接和项目标识不会乱填">
+                填入常用默认值
+              </button>
+            </div>
+            <p className="field-hint">再补齐下面几项，预演时更顺畅。留空也能保存，留空的内容不会写入配置，但发布前需要填好。点「填入常用默认值」可以快速填入几项，填好后请改成你自己的名字。</p>
             <div className="form-grid meta-grid">
               <div className="field">
-                <label htmlFor="meta-group">Java groupId</label>
-                <input id="meta-group" className="token-input" placeholder="例如 com.example" value={config.javaGroupId} onChange={(e) => setConfigField({ javaGroupId: e.target.value })} />
+                <label htmlFor="meta-group">项目标识（例如 com.example.myapp）</label>
+                <input id="meta-group" className="token-input" placeholder="例如 com.example.myapp" value={config.javaGroupId} onBlur={() => markTouched('javaGroupId')} onChange={(e) => { noteInteraction(); setConfigField({ javaGroupId: e.target.value }) }} />
               </div>
               <div className="field">
-                <label htmlFor="meta-copyright">copyright 版权声明</label>
-                <input id="meta-copyright" className="token-input" placeholder="例如 Copyright 2026 Example" value={config.copyright} onChange={(e) => setConfigField({ copyright: e.target.value })} />
+                <label htmlFor="meta-copyright">版权声明</label>
+                <input id="meta-copyright" className="token-input" placeholder="例如 Copyright 2026 张三" value={config.copyright} onBlur={() => markTouched('copyright')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ copyright: e.target.value }) }} />
               </div>
               <div className="field">
-                <label htmlFor="meta-authors">authors 作者（逗号分隔）</label>
-                <input id="meta-authors" className="token-input" placeholder="例如 Duke, Alice" value={config.authors} onChange={(e) => setConfigField({ authors: e.target.value })} />
+                <label htmlFor="meta-authors">作者（多个作者用逗号隔开）</label>
+                <input id="meta-authors" className="token-input" placeholder="例如 Duke, Alice" value={config.authors} onBlur={() => markTouched('authors')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ authors: e.target.value }) }} />
               </div>
               <div className="field">
-                <label htmlFor="meta-license">license 许可证</label>
-                <input id="meta-license" className="token-input" placeholder="例如 Apache-2.0" value={config.license} onChange={(e) => setConfigField({ license: e.target.value })} />
+                <label htmlFor="meta-license">许可证</label>
+                <input id="meta-license" className="token-input" placeholder="例如 Apache-2.0" value={config.license} onBlur={() => markTouched('license')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ license: e.target.value }) }} />
               </div>
               <div className="field">
-                <label htmlFor="meta-homepage">links.homepage 主页</label>
-                <input id="meta-homepage" className="token-input" placeholder="https://example.com/app" value={config.homepage} onChange={(e) => setConfigField({ homepage: e.target.value })} />
+                <label htmlFor="meta-homepage">主页链接</label>
+                <input id="meta-homepage" className="token-input" placeholder="你的网站主页地址（没有可留空）" value={config.homepage} onBlur={() => markTouched('homepage')} onChange={(e) => { noteInteraction(); setConfigField({ homepage: e.target.value }) }} />
               </div>
               <div className="field">
-                <label htmlFor="meta-docs">links.documentation 文档</label>
-                <input id="meta-docs" className="token-input" placeholder="https://example.com/app/docs" value={config.documentation} onChange={(e) => setConfigField({ documentation: e.target.value })} />
+                <label htmlFor="meta-docs">文档链接</label>
+                <input id="meta-docs" className="token-input" placeholder="文档页面地址（没有可留空）" value={config.documentation} onBlur={() => markTouched('documentation')} onChange={(e) => { noteInteraction(); setConfigField({ documentation: e.target.value }) }} />
               </div>
             </div>
+            {metaNotice && <p className="field-hint">{metaNotice}</p>}
             {missingMeta.length > 0 ? (
-              <p className="field-hint field-hint-warn">尚未填写：{missingMeta.join('、')} —— 保存可继续，但预演/发布大概率在引擎校验阶段被拦，建议补齐。</p>
+              hasInteracted ? (
+                <p className="field-hint field-hint-warn">还没填：{missingMeta.join('、')}。留空的不会写入配置，也能先保存；但预演/发布前建议补齐，缺了可能会被拦下。</p>
+              ) : null
             ) : (
-              <p className="field-hint">元数据已填齐（引擎校验所需项齐全）。</p>
+              <p className="field-hint">元数据已填齐。</p>
             )}
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="gh-owner">GitHub owner</label>
-              <input id="gh-owner" className="token-input" placeholder="例如 myowner" value={config.owner} onChange={(e) => setConfigField({ owner: e.target.value })} />
-              {!config.owner.trim() && <p className="field-hint field-hint-warn">必填：owner 为空时无法保存。</p>}
+              <label htmlFor="gh-owner">仓库所有者（GitHub 用户名或组织名）</label>
+              <input id="gh-owner" className="token-input" placeholder="例如 myowner" value={config.owner} onBlur={() => markTouched('owner')} onChange={(e) => { noteInteraction(); setConfigField({ owner: e.target.value }) }} />
+              {!config.owner.trim() && showFieldWarn('owner') && <p className="field-hint field-hint-warn">必填：仓库所有者为空时无法保存。</p>}
             </div>
             <div className="field">
-              <label htmlFor="gh-repo">GitHub 仓库名 repo</label>
-              <input id="gh-repo" className="token-input" placeholder="例如 myrepo" value={config.repo} onChange={(e) => setConfigField({ repo: e.target.value })} />
-              <p className="field-hint">引擎真实字段是 release.github.name（官方校验已证实无 repo 字段），这里填的仓库名会写到 name。</p>
-              {!config.repo.trim() && <p className="field-hint field-hint-warn">必填：仓库名为空时无法保存。</p>}
+              <label htmlFor="gh-repo">GitHub 仓库名</label>
+              <input id="gh-repo" className="token-input" placeholder="例如 myrepo" value={config.repo} onBlur={() => markTouched('repo')} onChange={(e) => { noteInteraction(); setConfigField({ repo: e.target.value }) }} />
+              {!config.repo.trim() && showFieldWarn('repo') && <p className="field-hint field-hint-warn">必填：仓库名为空时无法保存。</p>}
             </div>
           </div>
 
@@ -558,7 +618,9 @@ function ProjectPage() {
               {!config.projectDir && <span className="field-hint">需先选项目目录才能添加产物。</span>}
             </div>
             {config.artifacts.length === 0 ? (
-              <p className="field-hint field-hint-warn">还没产物：发布需要至少一个产物文件。</p>
+              showFieldWarn('artifacts') ? (
+                <p className="field-hint field-hint-warn">还没产物：发布需要至少一个产物文件。</p>
+              ) : null
             ) : (
               <ul className="artifact-list">
                 {config.artifacts.map((abs) => {
@@ -568,55 +630,54 @@ function ProjectPage() {
                       <File size={14} strokeWidth={1.7} />
                       <div className="artifact-meta">
                         <span className="artifact-name">{baseName(abs)}</span>
-                        <span className="artifact-path">{rel ? `相对路径：${rel}` : `不在项目目录内：${abs}`}</span>
-                        {!rel && <span className="artifact-warn"><AlertTriangle size={12} /> 无法相对化：将原样保存绝对路径，引擎在其他机器上可能找不到此文件，请改选项目目录内的产物。</span>}
+                        <span className="artifact-path">{rel ? `文件夹内位置：${rel}` : `不在项目文件夹内：${abs}`}</span>
+                        {!rel && <span className="artifact-warn"><AlertTriangle size={12} /> 将保存完整路径，换台电脑上可能找不到这个文件，请改选项目文件夹内的产物。</span>}
                       </div>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeArtifact(abs)} aria-label={`移除 ${baseName(abs)}`}>
                         <Trash2 size={13} strokeWidth={1.7} /> 移除
                       </button>
                     </li>
-                  )
+      )
                 })}
               </ul>
             )}
             {outsideArtifacts.length > 0 && (
-              <p className="field-hint field-hint-warn">提示：有 {outsideArtifacts.length} 个产物不在项目目录内，YAML 里会按当前计算结果保存（绝对路径直存），换机器/换目录后很可能失效。</p>
+              <p className="field-hint field-hint-warn">提示：有 {outsideArtifacts.length} 个产物不在项目文件夹内，保存后换电脑或换文件夹可能找不到这些文件，建议改选文件夹内的产物。</p>
             )}
-            <p className="field-hint">分发固定为 distributions.{DISTRIBUTION_KEY}（与官方 init 默认一致），每个产物一条 artifact.path 相对路径。</p>
           </div>
 
-          {validation.length > 0 && (
-            <p className="error-text" role="alert">保存前需处理：{validation.join('；')}</p>
+          {showValidationSummary && validation.length > 0 && (
+            <p className="error-text" role="alert">还差这些才能保存：{validation.join('；')}</p>
           )}
 
-          <div className="form-actions save-row">
+          <div className="form-actions save-row" onMouseDown={() => setSaveAttempted(true)}>
             <button type="button" className="btn btn-primary" disabled={!canSave} onClick={() => void onSave()}>
               {saving ? '保存中…' : '保存配置到项目目录'}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={switchToYaml}>查看 YAML 预览</button>
+            <button type="button" className="btn btn-ghost" onClick={switchToYaml}>查看源码预览</button>
             <span className="field-hint">目标文件：{config.projectDir ? `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml` : '（未选目录）'}</span>
           </div>
           {notice && <p className="status-line" role="status" aria-live="polite"><span className="status-dot status-dot-ok" />{notice}</p>}
         </div>
       ) : (
         <div className="panel">
-          <h3>YAML 源码预览（可编辑）</h3>
-          <p className="panel-desc">文本与表单实时对应：改完点「应用 YAML」回填表单；解析失败只报错、不覆盖表单。分发 key 固定为 {DISTRIBUTION_KEY}。</p>
+          <h3>源码预览（可编辑）</h3>
+          <p className="panel-desc">内容与表单一一对应：改完点「应用并回填表单」回到表单页；解析失败只提示错误，不会覆盖当前表单。</p>
           <textarea
             className="yaml-editor"
             value={yamlDraft}
             onChange={(e) => setYamlDraft(e.target.value)}
-            aria-label="jreleaser.yml 源码"
+            aria-label="配置文件源码"
             spellCheck={false}
           />
           {yamlError && <p className="error-text" role="alert">{yamlError}</p>}
           <div className="form-actions save-row">
-            <button type="button" className="btn btn-primary" onClick={applyYaml}>应用 YAML 回填表单</button>
+            <button type="button" className="btn btn-primary" onClick={applyYaml}>应用并回填表单</button>
             <button type="button" className="btn btn-ghost" onClick={() => { setYamlDraft(generatedYaml); setYamlError('') }}>重新生成预览</button>
             <button type="button" className="btn btn-ghost" onClick={() => setView('form')}>返回表单</button>
           </div>
-          <p className="hint">当前表单实时生成的 YAML 只读预览：</p>
-          <pre className="version-box yaml-preview" aria-label="实时生成预览">{generatedYaml || '（表单为空时无输出 — 先填项目名/版本号/owner/repo 并添加产物）'}</pre>
+          <p className="hint">当前表单实时生成的预览：</p>
+          <pre className="version-box yaml-preview" aria-label="实时生成预览">{generatedYaml || '（表单为空时暂时没有预览 —— 先填项目名、版本号、仓库所有者和 GitHub 仓库名，并添加产物）'}</pre>
         </div>
       )}
     </>
