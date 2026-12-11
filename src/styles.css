@@ -79,10 +79,78 @@ h2 { font-size: 12px; font-weight: 500; color: #b1b1bc; }
 .log-stream { color: #6e6e7b; }
 .stage-chip { display: inline-block; margin-right: 6px; padding: 0 6px; border: 1px solid #39323f; border-radius: 4px; background: #211e28; color: #a69bb9; font-size: 10px; line-height: 1.6; }
 .workspace-footer { padding: 16px 34px; border-top: 1px solid #23242a; color: #62636e; font-size: 10px; }
+
+/* ---- 第 3 步：项目表单 / YAML / 流水线 / 诊断 ---- */
+.view-switch-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.segmented { display: inline-flex; border: 1px solid #2b2b33; border-radius: 8px; overflow: hidden; background: #111214; }
+.seg-btn { height: 34px; padding: 0 14px; border: 0; background: transparent; color: #9697a2; font-size: 12.5px; cursor: pointer; }
+.seg-btn:hover { color: #e7e6ed; }
+.seg-active { background: #3a2f5c; color: #ece7ff; }
+.path-input { flex: 1; min-width: 200px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.field { margin-top: 14px; }
+.field:first-child { margin-top: 0; }
+.field-hint { margin-top: 6px; color: #767782; font-size: 11.5px; line-height: 1.7; }
+.field-hint-warn { color: #d9a05a; }
+.save-row { margin-top: 18px; }
+.btn-sm { height: 30px; padding: 0 10px; font-size: 12px; }
+.btn-danger { background: #5c2f2f; border-color: #7a3f3f; color: #ffe7e7; }
+.btn-danger:hover:not(:disabled) { background: #6e3838; color: #fff; }
+.btn-dry { background: #24483a; border-color: #356552; color: #e2fff2; }
+.btn-dry:hover:not(:disabled) { background: #2b5747; }
+.inline-code { padding: 1px 6px; border: 1px solid #2b2b33; border-radius: 5px; background: #111214; color: #c3c2cd; font-size: 11.5px; word-break: break-all; }
+.artifact-block { margin-top: 18px; }
+.meta-block { margin-top: 18px; }
+.meta-grid { margin-top: 6px; }
+.artifact-list { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.artifact-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid #27282e; border-radius: 7px; background: #111214; color: #9a91ac; }
+.artifact-row > svg { margin-top: 2px; flex-shrink: 0; }
+.artifact-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.artifact-name { color: #d4d4dc; font-size: 12.5px; font-weight: 550; word-break: break-all; }
+.artifact-path { color: #82838e; font-size: 11.5px; word-break: break-all; }
+.artifact-warn { display: inline-flex; align-items: center; gap: 4px; color: #d9a05a; font-size: 11.5px; line-height: 1.6; }
+.yaml-editor { margin-top: 14px; width: 100%; min-height: 340px; padding: 14px; border: 1px solid #2b2b33; border-radius: 7px; background: #101112; color: #c3c2cd; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.75; resize: vertical; outline: none; }
+.yaml-editor:focus { border-color: #6b5b95; }
+.yaml-preview { max-height: 260px; overflow-y: auto; }
+
+/* 流水线节点：颜色 + 图标 + 文字三重状态（不只靠颜色） */
+.pipeline-track { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.pipe-node { flex: 1 1 120px; min-width: 118px; position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 14px 10px 12px; border: 1px solid #2b2b33; border-radius: 9px; background: #111214; text-align: center; }
+.pipe-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid #39323f; background: #211e28; color: #9697a2; }
+.pipe-label { color: #e5e5e9; font-size: 13px; font-weight: 600; }
+.pipe-sub { color: #6e6e7b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+.pipe-state { margin-top: 4px; padding: 1px 8px; border-radius: 999px; border: 1px solid #2b2b33; font-size: 10.5px; line-height: 1.7; color: #9697a2; }
+.pipe-arrow { position: absolute; right: -14px; top: 50%; transform: translateY(-50%); color: #4a4b55; z-index: 1; }
+.pipe-running { border-color: #6b5b95; background: #1c1930; }
+.pipe-running .pipe-icon { color: #c3b4fa; border-color: #6b5b95; }
+.pipe-running .pipe-state { color: #c3b4fa; border-color: #6b5b95; }
+.pipe-done { border-color: #356552; background: #14231e; }
+.pipe-done .pipe-icon { color: #7fd6a8; border-color: #356552; background: #1c332a; }
+.pipe-done .pipe-state { color: #7fd6a8; border-color: #356552; }
+.pipe-failed { border-color: #8a4a4a; background: #2b1818; }
+.pipe-failed .pipe-icon { color: #ff9a9a; border-color: #8a4a4a; background: #3a1f1f; }
+.pipe-failed .pipe-state { color: #ff9a9a; border-color: #8a4a4a; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.status-dot-fail { background: #e08a8a; }
+.log-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+
+/* 诊断卡片 */
+.diag-list { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.diag-card { padding: 14px 16px; border: 1px solid #7a5a2e; border-radius: 9px; background: #241d12; color: #e8dcc3; }
+.diag-head { display: flex; align-items: center; gap: 8px; color: #f0c67a; }
+.diag-head strong { font-size: 13px; }
+.diag-close { margin-left: auto; width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid #4a3d24; border-radius: 6px; background: transparent; color: #cbb98d; cursor: pointer; }
+.diag-close:hover { color: #fff; }
+.diag-detail { margin-top: 8px; font-size: 12.5px; line-height: 1.8; color: #ddd2b8; }
+.diag-action { margin-top: 6px; font-size: 12.5px; line-height: 1.8; color: #b9ab8d; }
 @media (max-width: 850px) {
   .sidebar { width: 192px; }
   .page-content { padding: 32px 28px 24px; }
   .topbar { padding: 0 28px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .pipe-arrow { display: none; }
 }
 @media (max-width: 600px) {
   .app-shell { flex-direction: column; }

@@ -12,18 +12,21 @@
 - 支持 Dry-run 验证与正式发布，明确显示执行状态与错误。
 - 可视化流水线日志展示阶段、进度及执行输出，并隐藏敏感内容。
 
-## 本轮交付（第 2 步）
+## 本轮交付（第 3 步）
 
-- 内置 JReleaser standalone 运行时：通过可复现脚本 `scripts/download-jreleaser.sh` 按当前系统/架构拉取最新版资产，解压展平至 `src-tauri/resources/jreleaser/`（`bin/jreleaser` 可执行），并经 Tauri `bundle.resources` 打包；资源二进制不提交到仓库，由脚本按需生成。
-- Rust 后端模块 `vault`：基于 keyring crate（apple-native / windows-native）读写系统钥匙串，提供 `save_secret` / `get_secret` / `delete_secret` 命令。面向前端仅返回脱敏值，完整 Token 仅供后端 runner 通过环境变量注入子进程，绝不写文件、YAML、日志或前端持久化存储。
-- Rust 后端模块 `runner`：`check_engine` 调用内置引擎 `--version` 并返回版本字符串；`run_release(project_dir, dry_run)` 以项目目录为工作目录拉起 `full-release`（dry-run 时追加 `--dry-run`），子进程 stdout/stderr 逐行经 `jreleaser-log` 事件实时推送并识别阶段（checksum/sign/release/package/announce）。
-- 前端最小联通：密钥管理页提供 GitHub Token 密码输入、保存/删除与脱敏状态显示（不使用任何持久化存储）；发布流水线页提供“检测内置引擎”按钮（加载中/版本号/错误反馈）与日志预留区域；项目配置页仍为占位。尚未提供正式发布按钮与复杂配置表单。
+- 文件对话框 + 文件读写：前端 `@tauri-apps/plugin-dialog` 选项目目录/产物文件，后端 `tauri-plugin-dialog` v2；`jreleaser.yml` 读写走后端命令 `read_project_config` / `write_project_config`（`src/config_io.rs`，固定文件名、目录钳制防穿越、大小上限、临时文件+重命名落盘），不开放通用 fs 权限。
+- 项目配置页真实表单（替代占位）：项目目录（对话框选文件夹+只读展示，含「若目录已有 jreleaser.yml 则自动回填」）、name/version/description、GitHub owner/repo（YAML 字段 `release.github.name`，表单标签仍称 repo）、产物文件多选添加（显示文件名+相对路径，支持移除；不在项目目录内时警告并 best-effort 保存），另含可选填的引擎校验元数据（Java groupId、copyright、authors、license、links.homepage/documentation，留空省略）。用 js-yaml 实时生成 YAML，含 `checksum.algorithms: [SHA-256]` 顶层区块与 `distributions.app.artifacts[].path`（相对路径以 `/` 分隔），绝不写 Token；右上「可视化表单 / YAML 源码预览」可切换，预览为可编辑 textarea +「应用 YAML」回填（解析失败报错不覆盖表单）；「保存配置到项目目录」写 `<projectDir>/jreleaser.yml`，覆盖已有文件前端 `dialog ask` 二次确认。未选目录 / name·version·owner·repo 为空 / 无产物时保存禁用并行内中文校验。
+- 发布流水线页升级：顶部横向 5 节点（校验和 checksum → 签名 sign → 发布 release → 打包 package → 公告 announce）由日志 `stage` 实时驱动（进行中/已完成/失败，颜色+图标+文字）；按钮「模拟预演 (Dry-Run)」主推 +「正式发布」危险样式（先二次确认，含 dry-run=false 说明）+ 保留「检测内置引擎」；调用已有 `run_release`，执行中禁用按钮；底部可折叠日志终端（执行时自动展开，保留阶段 chip + 自动滚动，失败保留现场）。项目目录经 App 层共享状态与配置页一致。新增 `src/utils/errorTranslator.ts` 把常见英文报错翻成中文诊断卡片（标题+解释+建议，去重、最多 3 条、可关闭）。
+- 保留第 2 步：内置 JReleaser standalone（`scripts/download-jreleaser.sh` → `src-tauri/resources/jreleaser/`，bundle.resources 打包，二进制不提交）；`vault` keyring 钥匙串（`save_secret/get_secret/delete_secret`，前端仅脱敏值，完整 Token 仅后端经环境变量注入）；`runner` 的 `check_engine` / `run_release`（逐行 `jreleaser-log` 事件）；密钥页最小表单。
 
 ## 本轮不做
 
-- 产物选择或拖入、配置生成复杂表单与实际写入 `jreleaser.yml`。
-- 前端“正式发布 / Dry-run”操作按钮（后端 `run_release` 命令已就绪，待后续步骤接入界面）。
+- 拖入（drag-drop）产物、产物自动扫描/构建检测、签名/公告等高级配置项、各包管理器分发配置。
 - Windows 真机验证（仅代码与脚本层兼容 `.exe`/`.bat` 路径、隐藏黑框与 UTF-8 环境变量）。
+
+## 已知引擎约束（实测 1.27.0）
+
+- `release.github` 合法字段以引擎报错为准：含 `owner`、`name`、`overwrite` 等；`repo` 不是合法字段（写了会报 Unrecognized field），`checksum.enabled` 也不是合法字段（checksum 合法字段仅 algorithms/files/artifacts/individual/name），故生成的 YAML 只用已证实字段：`checksum: { algorithms: [SHA-256] }`、`release.github: { owner, name, overwrite: true }`。结构经真实引擎 `config` 解析零未知字段；极简四项（name/version/owner/repo）+产物可被解析，但引擎完整校验还要求 Java groupId/copyright/authors/license/homepage/documentation —— 已在表单「项目元数据」可选填（已用临时目录验通：补齐后 `full-release --dry-run` 成功）。分发 key 固定 `app`（与官方 init 默认一致），避免与产物命名冲突。
 
 ## 后续架构
 
@@ -31,8 +34,8 @@
 
 ## 本轮验收
 
-- `npx tsc --noEmit`、`npm run build` 通过；每次 Rust 修改后执行 `cargo check` 并通过。
-- 尝试 `npm run tauri dev`，仅在确认真实窗口后认定桌面启动通过。
-- 内置引擎 `--version` 可实际运行并返回真实版本（禁止手写假版本）。
-- 钥匙串回环：临时凭据可保存、页面仅显示脱敏值、删除后状态消失；不得以用户真实 Token 试探。
+- `npx tsc --noEmit`、`npm run build`、`cargo check` 均通过。
+- 用临时目录跑官方 `jreleaser config` / dry-run 校验生成 YAML 结构可被引擎解析（零未知字段；临时目录验后清理，不动任何真实仓库发布）。
+- `npm run tauri dev` 窗口进程在跑（日志无编译错误）；GUI 按钮点测如未自动化则如实记录，靠引擎二进制实测 + 命令注册代码取证。
 - 三项中文导航可切换，布局适配窗口缩放，状态文案与实际功能一致。
+- 三页共享同一 projectDir（App 层共享状态，流水线按钮据此执行）。

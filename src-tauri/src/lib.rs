@@ -1,15 +1,20 @@
+mod config_io;
 mod runner;
 mod vault;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 文件对话框插件：仅用于系统文件/目录选择与确认框，不开放通用文件系统权限。
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             vault::save_secret,
             vault::get_secret,
             vault::delete_secret,
             runner::check_engine,
             runner::run_release,
+            config_io::read_project_config,
+            config_io::write_project_config,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run JReleaser Desktop");

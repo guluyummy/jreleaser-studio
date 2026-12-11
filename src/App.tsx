@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { ArrowUpRight, Box, ChevronRight, Folder, GitBranch, KeyRound, Rocket, Settings2, Terminal, Trash2 } from 'lucide-react'
+import { open as openDialog, ask } from '@tauri-apps/plugin-dialog'
+import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
+import { AlertTriangle, Box, Check, ChevronDown, ChevronRight, Clock, File, FolderOpen, KeyRound, Loader2, Play, Rocket, Send, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
+import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 
 const pages = [
   { id: 'project', label: '项目配置', icon: Settings2, description: '从产物目录开始，逐步组织你的发布配置。' },
@@ -19,6 +22,166 @@ type LogEvent = {
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
+
+/* ---------------- 共享状态（App 层）：各页共用同一 projectDir 与运行状态 ---------------- */
+
+type ProjectConfigState = {
+  projectDir: string
+  name: string
+  version: string
+  description: string
+  owner: string
+  repo: string
+  artifacts: string[]
+  /** 以下为引擎校验必填的项目元数据（可选填，留空不写入；不填则预演/发布会被引擎校验拦下） */
+  javaGroupId: string
+  copyright: string
+  authors: string
+  license: string
+  homepage: string
+  documentation: string
+}
+
+type SharedState = {
+  config: ProjectConfigState
+  setConfigField: (patch: Partial<ProjectConfigState>) => void
+  configExists: boolean
+  setConfigExists: (value: boolean) => void
+}
+
+const SharedContext = createContext<SharedState | null>(null)
+
+function useShared(): SharedState {
+  const ctx = useContext(SharedContext)
+  if (!ctx) throw new Error('共享状态缺失')
+  return ctx
+}
+
+/** 分发分发 key：与 YAML 中 distributions.<key> 一致，固定为 app（与官方 init 模板默认一致）。 */
+const DISTRIBUTION_KEY = 'app'
+
+function toPosix(path: string): string {
+  return path.replace(/\\/g, '/')
+}
+
+function baseName(path: string): string {
+  const parts = toPosix(path).split('/').filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : path
+}
+
+/** 计算产物相对项目目录的路径；不在目录内返回 null（由调用方提示警告）。 */
+function relativeOrNull(projectDir: string, target: string): string | null {
+  if (!projectDir) return null
+  const dir = toPosix(projectDir).replace(/\/+$/, '')
+  const file = toPosix(target)
+  if (file === dir) return null
+  if (file.startsWith(`${dir}/`)) {
+    return file.slice(dir.length + 1)
+  }
+  return null
+}
+
+/** 引擎校验必填、但表单里可选填的项目元数据键（留空时预演会被引擎拦，保存不拦）。 */
+const ENGINE_REQUIRED_META: { key: keyof ProjectConfigState; label: string }[] = [
+  { key: 'javaGroupId', label: 'Java groupId' },
+  { key: 'copyright', label: 'copyright' },
+  { key: 'authors', label: 'authors' },
+  { key: 'license', label: 'license' },
+  { key: 'homepage', label: 'links.homepage' },
+  { key: 'documentation', label: 'links.documentation' },
+]
+
+/** 仅保留 YAML 顶层中存在且非空的字段；key 顺序稳定，便于人读与测试比对。 */
+function buildConfigObject(config: ProjectConfigState): Record<string, unknown> {
+  const project: Record<string, unknown> = {}
+  if (config.name.trim()) project.name = config.name.trim()
+  if (config.version.trim()) project.version = config.version.trim()
+  if (config.description.trim()) project.description = config.description.trim()
+  if (config.copyright.trim()) project.copyright = config.copyright.trim()
+  const authors = config.authors.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+  if (authors.length) project.authors = authors
+  if (config.license.trim()) project.license = config.license.trim()
+  const links: Record<string, string> = {}
+  if (config.homepage.trim()) links.homepage = config.homepage.trim()
+  if (config.documentation.trim()) links.documentation = config.documentation.trim()
+  if (Object.keys(links).length) project.links = links
+  if (config.javaGroupId.trim()) {
+    project.languages = { java: { groupId: config.javaGroupId.trim() } }
+  }
+
+  const github: Record<string, unknown> = {}
+  if (config.owner.trim()) github.owner = config.owner.trim()
+  if (config.repo.trim()) github.name = config.repo.trim()
+  github.overwrite = true
+
+  const obj: Record<string, unknown> = {}
+  if (Object.keys(project).length) obj.project = project
+  obj.release = { github }
+  obj.checksum = { algorithms: ['SHA-256'] }
+
+  const artifacts = config.artifacts
+    .map((abs) => {
+      const rel = relativeOrNull(config.projectDir, abs)
+      return { path: rel ?? toPosix(abs) }
+    })
+  if (artifacts.length) {
+    obj.distributions = { [DISTRIBUTION_KEY]: { artifacts } }
+  }
+  return obj
+}
+
+function dumpYaml(config: ProjectConfigState): string {
+  return yamlDump(buildConfigObject(config), { lineWidth: 120, noRefs: true })
+}
+
+/** 从已解析的 YAML 对象回填表单状态；未知/缺失字段保持原样（仅覆盖能识别的字段）。 */
+function configFromParsed(parsed: unknown, projectDir: string): Partial<ProjectConfigState> {
+  const patch: Partial<ProjectConfigState> = {}
+  if (!parsed || typeof parsed !== 'object') return patch
+  const root = parsed as Record<string, unknown>
+
+  const project = (root.project ?? {}) as Record<string, unknown>
+  if (typeof project.name === 'string') patch.name = project.name
+  if (typeof project.version === 'string') patch.version = project.version.replace(/-SNAPSHOT$/i, '')
+  if (typeof project.description === 'string') patch.description = project.description
+  if (typeof project.copyright === 'string') patch.copyright = project.copyright
+  if (typeof project.license === 'string') patch.license = project.license
+  if (Array.isArray(project.authors)) {
+    patch.authors = project.authors.filter((a): a is string => typeof a === 'string').join(', ')
+  }
+  const linksRaw = (project.links ?? {}) as Record<string, unknown>
+  if (typeof linksRaw.homepage === 'string') patch.homepage = linksRaw.homepage
+  if (typeof linksRaw.documentation === 'string') patch.documentation = linksRaw.documentation
+  const languagesRaw = (project.languages ?? {}) as Record<string, unknown>
+  const javaRaw = (languagesRaw.java ?? {}) as Record<string, unknown>
+  if (typeof javaRaw.groupId === 'string') patch.javaGroupId = javaRaw.groupId
+
+  const release = (root.release ?? {}) as Record<string, unknown>
+  const github = (release.github ?? {}) as Record<string, unknown>
+  if (typeof github.owner === 'string') patch.owner = github.owner
+  if (typeof github.name === 'string') patch.repo = github.name
+  else if (typeof github.repo === 'string') patch.repo = github.repo
+
+  const distributions = (root.distributions ?? {}) as Record<string, unknown>
+  const dist = ((distributions[DISTRIBUTION_KEY] ?? distributions.app ?? Object.values(distributions)[0]) ?? {}) as Record<string, unknown>
+  const rawArtifacts = Array.isArray(dist.artifacts) ? dist.artifacts : []
+  const absArtifacts: string[] = []
+  for (const item of rawArtifacts) {
+    if (typeof item === 'string' && item) {
+      absArtifacts.push(projectDir ? `${toPosix(projectDir).replace(/\/+$/, '')}/${toPosix(item).replace(/^\.?\//, '')}` : item)
+    } else if (item && typeof item === 'object') {
+      const p = (item as Record<string, unknown>).path
+      if (typeof p === 'string' && p) {
+        const isAbsolute = p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
+        absArtifacts.push(isAbsolute ? p : projectDir ? `${toPosix(projectDir).replace(/\/+$/, '')}/${toPosix(p).replace(/^\.?\//, '')}` : p)
+      }
+    }
+  }
+  if (absArtifacts.length) patch.artifacts = absArtifacts
+  return patch
+}
+
+/* ---------------- 密钥管理页（保持第 2 步行为） ---------------- */
 
 function KeysPage() {
   const [token, setToken] = useState('')
@@ -120,11 +283,369 @@ function KeysPage() {
   )
 }
 
+/* ---------------- 项目配置页 ---------------- */
+
+function ProjectPage() {
+  const { config, setConfigField, configExists, setConfigExists } = useShared()
+  const [view, setView] = useState<'form' | 'yaml'>('form')
+  const [yamlDraft, setYamlDraft] = useState('')
+  const [yamlError, setYamlError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [loadingConfig, setLoadingConfig] = useState(false)
+
+  const generatedYaml = useMemo(() => {
+    try {
+      return dumpYaml(config)
+    } catch {
+      return ''
+    }
+  }, [config])
+
+  const outsideArtifacts = useMemo(
+    () => config.artifacts.filter((abs) => !relativeOrNull(config.projectDir, abs)),
+    [config.artifacts, config.projectDir],
+  )
+
+  const validation: string[] = []
+  if (!config.projectDir.trim()) validation.push('还没选项目目录 —— 请先选择项目文件夹')
+  if (!config.name.trim()) validation.push('项目名 name 不能为空')
+  if (!config.version.trim()) validation.push('版本号 version 不能为空')
+  if (!config.owner.trim()) validation.push('GitHub owner 不能为空')
+  if (!config.repo.trim()) validation.push('GitHub 仓库名 repo（YAML 字段 name）不能为空')
+  if (config.artifacts.length === 0) validation.push('还没添加任何产物文件')
+
+  const missingMeta = ENGINE_REQUIRED_META.filter(({ key }) => !String(config[key]).trim()).map((m) => m.label)
+
+  const canSave = validation.length === 0 && !saving
+
+  async function loadExistingConfig(dir: string) {
+    setLoadingConfig(true)
+    try {
+      const content = await invoke<string | null>('read_project_config', { projectDir: dir })
+      if (content == null) {
+        setConfigExists(false)
+        setNotice('该目录下暂无 jreleaser.yml，将作为新项目填写。')
+        return
+      }
+      setConfigExists(true)
+      try {
+        const parsed = yamlLoad(content) as unknown
+        const patch = configFromParsed(parsed, dir)
+        setConfigField(patch)
+        setNotice('已读取该目录下已有的 jreleaser.yml 并回填表单。')
+      } catch (e) {
+        setNotice(`已有 jreleaser.yml 解析失败，未覆盖表单：${errMsg(e)}`)
+      }
+    } catch (e) {
+      setNotice(`读取已有配置失败：${errMsg(e)}`)
+    } finally {
+      setLoadingConfig(false)
+    }
+  }
+
+  async function onPickDir() {
+    try {
+      const selected = await openDialog({ directory: true, multiple: false, title: '选择项目目录' })
+      if (typeof selected !== 'string' || !selected) return
+      setConfigField({ projectDir: selected })
+      setNotice('')
+      await loadExistingConfig(selected)
+    } catch (e) {
+      setNotice(`选择目录失败：${errMsg(e)}（请确认在桌面应用内操作）`)
+    }
+  }
+
+  async function onPickArtifacts() {
+    if (!config.projectDir) {
+      setNotice('请先选择项目目录，再添加产物文件。')
+      return
+    }
+    try {
+      const selected = await openDialog({
+        multiple: true,
+        directory: false,
+        title: '选择产物文件（可多选）',
+        defaultPath: config.projectDir,
+      })
+      if (!selected) return
+      const files = (Array.isArray(selected) ? selected : [selected]).filter((p): p is string => typeof p === 'string' && Boolean(p))
+      if (!files.length) return
+      const merged = [...config.artifacts]
+      for (const f of files) {
+        if (!merged.includes(f)) merged.push(f)
+      }
+      setConfigField({ artifacts: merged })
+      const outside = files.filter((f) => !relativeOrNull(config.projectDir, f))
+      setNotice(
+        outside.length
+          ? `已添加产物，但有 ${outside.length} 个文件不在项目目录内（见列表中的警告），保存时将按计算结果处理或需你确认路径。`
+          : '产物已添加，路径相对项目目录计算中。',
+      )
+    } catch (e) {
+      setNotice(`添加产物失败：${errMsg(e)}`)
+    }
+  }
+
+  function removeArtifact(abs: string) {
+    setConfigField({ artifacts: config.artifacts.filter((a) => a !== abs) })
+  }
+
+  function switchToYaml() {
+    setYamlDraft(generatedYaml)
+    setYamlError('')
+    setView('yaml')
+  }
+
+  function applyYaml() {
+    try {
+      const parsed = yamlLoad(yamlDraft) as unknown
+      if (!parsed || typeof parsed !== 'object') {
+        setYamlError('YAML 解析结果不是配置对象，已保留当前表单不覆盖。请检查缩进与字段。')
+        return
+      }
+      const patch = configFromParsed(parsed, config.projectDir)
+      setConfigField(patch)
+      setYamlError('')
+      setNotice('YAML 已应用并回填表单（distribution key 固定为 app，产物相对路径已拼回项目目录路径）。')
+      setView('form')
+    } catch (e) {
+      setYamlError(`YAML 解析失败，已保留当前表单不覆盖：${errMsg(e)}`)
+    }
+  }
+
+  async function onSave() {
+    if (validation.length) {
+      setNotice(`还不能保存：${validation.join('；')}`)
+      return
+    }
+    setSaving(true)
+    setNotice('')
+    try {
+      const target = `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml`
+      if (configExists) {
+        const confirmed = await ask(`项目目录下已存在配置文件：\n${target}\n\n确定要覆盖它吗？`, { title: '覆盖确认', kind: 'warning' })
+        if (!confirmed) {
+          setNotice('已取消覆盖，原文件未改动。')
+          return
+        }
+      }
+      const written = await invoke<string>('write_project_config', {
+        projectDir: config.projectDir,
+        content: generatedYaml,
+      })
+      setConfigExists(true)
+      setNotice(`已保存到：${written}`)
+    } catch (e) {
+      setNotice(`保存失败：${errMsg(e)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <div className="panel view-switch-bar">
+        <div>
+          <h3>发布配置</h3>
+          <p className="panel-desc">填好项目与 GitHub 信息、添加产物后，右侧 YAML 实时生成；保存即写入项目目录的 jreleaser.yml（不含任何 Token）。</p>
+        </div>
+        <div className="segmented" role="tablist" aria-label="视图切换">
+          <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} onClick={() => setView('form')}>
+            可视化表单
+          </button>
+          <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} onClick={switchToYaml}>
+            YAML 源码预览
+          </button>
+        </div>
+      </div>
+
+      {view === 'form' ? (
+        <div className="panel">
+          <div className="field">
+            <label>项目目录</label>
+            <div className="row-actions">
+              <button type="button" className="btn btn-primary" onClick={() => void onPickDir()} disabled={loadingConfig}>
+                <FolderOpen size={14} strokeWidth={1.7} /> {loadingConfig ? '读取已有配置…' : '选择项目目录'}
+              </button>
+              <input
+                className="token-input path-input"
+                readOnly
+                placeholder="还没选目录 —— 点左侧按钮选择（发布与保存都依赖此目录）"
+                value={config.projectDir}
+                aria-label="当前项目目录"
+              />
+            </div>
+            {!config.projectDir && <p className="field-hint field-hint-warn">未选目录时，保存配置与正式发布都会被拦住。</p>}
+            {configExists && config.projectDir && <p className="field-hint">该目录已存在 jreleaser.yml，保存时会先弹窗确认覆盖。</p>}
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="proj-name">项目名 name</label>
+              <input id="proj-name" className="token-input" placeholder="例如 app" value={config.name} onChange={(e) => setConfigField({ name: e.target.value })} />
+              {!config.name.trim() && <p className="field-hint field-hint-warn">必填：项目名为空时无法保存。</p>}
+            </div>
+            <div className="field">
+              <label htmlFor="proj-version">版本号 version</label>
+              <input id="proj-version" className="token-input" placeholder="1.0.0" value={config.version} onChange={(e) => setConfigField({ version: e.target.value })} />
+              {!config.version.trim() && <p className="field-hint field-hint-warn">必填：版本号为空时无法保存（建议用 1.0.0，不要带 -SNAPSHOT）。</p>}
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="proj-desc">描述 description（可选）</label>
+            <input id="proj-desc" className="token-input" placeholder="一句话介绍这个项目（留空则不写入配置）" value={config.description} onChange={(e) => setConfigField({ description: e.target.value })} />
+          </div>
+
+          <div className="field meta-block">
+            <label>项目元数据（引擎校验需要，留空不写入）</label>
+            <p className="field-hint">实测结论：只填上面四项时引擎配置校验会因缺少下方字段而拦下预演/发布（不是结构错误）。填齐后 Dry-Run 可完整通过校验阶段。保存本身不强制，先存后补也行。</p>
+            <div className="form-grid meta-grid">
+              <div className="field">
+                <label htmlFor="meta-group">Java groupId</label>
+                <input id="meta-group" className="token-input" placeholder="例如 com.example" value={config.javaGroupId} onChange={(e) => setConfigField({ javaGroupId: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="meta-copyright">copyright 版权声明</label>
+                <input id="meta-copyright" className="token-input" placeholder="例如 Copyright 2026 Example" value={config.copyright} onChange={(e) => setConfigField({ copyright: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="meta-authors">authors 作者（逗号分隔）</label>
+                <input id="meta-authors" className="token-input" placeholder="例如 Duke, Alice" value={config.authors} onChange={(e) => setConfigField({ authors: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="meta-license">license 许可证</label>
+                <input id="meta-license" className="token-input" placeholder="例如 Apache-2.0" value={config.license} onChange={(e) => setConfigField({ license: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="meta-homepage">links.homepage 主页</label>
+                <input id="meta-homepage" className="token-input" placeholder="https://example.com/app" value={config.homepage} onChange={(e) => setConfigField({ homepage: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="meta-docs">links.documentation 文档</label>
+                <input id="meta-docs" className="token-input" placeholder="https://example.com/app/docs" value={config.documentation} onChange={(e) => setConfigField({ documentation: e.target.value })} />
+              </div>
+            </div>
+            {missingMeta.length > 0 ? (
+              <p className="field-hint field-hint-warn">尚未填写：{missingMeta.join('、')} —— 保存可继续，但预演/发布大概率在引擎校验阶段被拦，建议补齐。</p>
+            ) : (
+              <p className="field-hint">元数据已填齐（引擎校验所需项齐全）。</p>
+            )}
+          </div>
+
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="gh-owner">GitHub owner</label>
+              <input id="gh-owner" className="token-input" placeholder="例如 myowner" value={config.owner} onChange={(e) => setConfigField({ owner: e.target.value })} />
+              {!config.owner.trim() && <p className="field-hint field-hint-warn">必填：owner 为空时无法保存。</p>}
+            </div>
+            <div className="field">
+              <label htmlFor="gh-repo">GitHub 仓库名 repo</label>
+              <input id="gh-repo" className="token-input" placeholder="例如 myrepo" value={config.repo} onChange={(e) => setConfigField({ repo: e.target.value })} />
+              <p className="field-hint">引擎真实字段是 release.github.name（官方校验已证实无 repo 字段），这里填的仓库名会写到 name。</p>
+              {!config.repo.trim() && <p className="field-hint field-hint-warn">必填：仓库名为空时无法保存。</p>}
+            </div>
+          </div>
+
+          <div className="field artifact-block">
+            <label>产物文件</label>
+            <div className="row-actions">
+              <button type="button" className="btn" onClick={() => void onPickArtifacts()} disabled={!config.projectDir}>
+                <File size={14} strokeWidth={1.7} /> 添加产物文件（可多选）
+              </button>
+              {!config.projectDir && <span className="field-hint">需先选项目目录才能添加产物。</span>}
+            </div>
+            {config.artifacts.length === 0 ? (
+              <p className="field-hint field-hint-warn">还没产物：发布需要至少一个产物文件。</p>
+            ) : (
+              <ul className="artifact-list">
+                {config.artifacts.map((abs) => {
+                  const rel = relativeOrNull(config.projectDir, abs)
+                  return (
+                    <li key={abs} className="artifact-row">
+                      <File size={14} strokeWidth={1.7} />
+                      <div className="artifact-meta">
+                        <span className="artifact-name">{baseName(abs)}</span>
+                        <span className="artifact-path">{rel ? `相对路径：${rel}` : `不在项目目录内：${abs}`}</span>
+                        {!rel && <span className="artifact-warn"><AlertTriangle size={12} /> 无法相对化：将原样保存绝对路径，引擎在其他机器上可能找不到此文件，请改选项目目录内的产物。</span>}
+                      </div>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeArtifact(abs)} aria-label={`移除 ${baseName(abs)}`}>
+                        <Trash2 size={13} strokeWidth={1.7} /> 移除
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {outsideArtifacts.length > 0 && (
+              <p className="field-hint field-hint-warn">提示：有 {outsideArtifacts.length} 个产物不在项目目录内，YAML 里会按当前计算结果保存（绝对路径直存），换机器/换目录后很可能失效。</p>
+            )}
+            <p className="field-hint">分发固定为 distributions.{DISTRIBUTION_KEY}（与官方 init 默认一致），每个产物一条 artifact.path 相对路径。</p>
+          </div>
+
+          {validation.length > 0 && (
+            <p className="error-text" role="alert">保存前需处理：{validation.join('；')}</p>
+          )}
+
+          <div className="form-actions save-row">
+            <button type="button" className="btn btn-primary" disabled={!canSave} onClick={() => void onSave()}>
+              {saving ? '保存中…' : '保存配置到项目目录'}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={switchToYaml}>查看 YAML 预览</button>
+            <span className="field-hint">目标文件：{config.projectDir ? `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml` : '（未选目录）'}</span>
+          </div>
+          {notice && <p className="status-line" role="status" aria-live="polite"><span className="status-dot status-dot-ok" />{notice}</p>}
+        </div>
+      ) : (
+        <div className="panel">
+          <h3>YAML 源码预览（可编辑）</h3>
+          <p className="panel-desc">文本与表单实时对应：改完点「应用 YAML」回填表单；解析失败只报错、不覆盖表单。分发 key 固定为 {DISTRIBUTION_KEY}。</p>
+          <textarea
+            className="yaml-editor"
+            value={yamlDraft}
+            onChange={(e) => setYamlDraft(e.target.value)}
+            aria-label="jreleaser.yml 源码"
+            spellCheck={false}
+          />
+          {yamlError && <p className="error-text" role="alert">{yamlError}</p>}
+          <div className="form-actions save-row">
+            <button type="button" className="btn btn-primary" onClick={applyYaml}>应用 YAML 回填表单</button>
+            <button type="button" className="btn btn-ghost" onClick={() => { setYamlDraft(generatedYaml); setYamlError('') }}>重新生成预览</button>
+            <button type="button" className="btn btn-ghost" onClick={() => setView('form')}>返回表单</button>
+          </div>
+          <p className="hint">当前表单实时生成的 YAML 只读预览：</p>
+          <pre className="version-box yaml-preview" aria-label="实时生成预览">{generatedYaml || '（表单为空时无输出 — 先填项目名/版本号/owner/repo 并添加产物）'}</pre>
+        </div>
+      )}
+    </>
+  )
+}
+
+/* ---------------- 发布流水线页 ---------------- */
+
+const STAGE_NODES = [
+  { id: 'checksum', label: '校验和', sub: 'checksum' },
+  { id: 'sign', label: '签名', sub: 'sign' },
+  { id: 'release', label: '发布', sub: 'release' },
+  { id: 'package', label: '打包', sub: 'package' },
+  { id: 'announce', label: '公告', sub: 'announce' },
+] as const
+
+type NodeState = 'waiting' | 'running' | 'done' | 'failed'
+
+type RunOutcome = { success: boolean; code: number | null } | null
+
 function PipelinePage() {
+  const { config } = useShared()
   const [checking, setChecking] = useState(false)
   const [version, setVersion] = useState('')
   const [error, setError] = useState('')
   const [logs, setLogs] = useState<LogEvent[]>([])
+  const [running, setRunning] = useState(false)
+  const [outcome, setOutcome] = useState<RunOutcome>(null)
+  const [logOpen, setLogOpen] = useState(false)
+  const [dismissedDiagIds, setDismissedDiagIds] = useState<Set<string>>(new Set())
   const logBoxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -141,8 +662,58 @@ function PipelinePage() {
 
   useEffect(() => {
     const el = logBoxRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [logs])
+    if (el && logOpen) el.scrollTop = el.scrollHeight
+  }, [logs, logOpen])
+
+  const diagnostics: ErrorDiagnostic[] = useMemo(() => {
+    const all = translateErrors(logs.map((l) => l.line), 10)
+    return all.filter((d) => !dismissedDiagIds.has(d.id)).slice(-3)
+  }, [logs, dismissedDiagIds])
+
+  const nodeStates: NodeState[] = useMemo(() => {
+    // 阶段顺序：checksum(0) → sign(1) → release(2) → package(3) → announce(4)
+    // 新 stage 命中 → 该节点进行中、此前已完成；结束成功 → 已到达全完成；失败 → 当前失败。
+    // 注：引擎日志可能先出现 "Releasing to ..."('release') 再出现 packaging/announcing 行，
+    // 本地关键字识别天然乱序到达 —— 因此不能把“中间态无任何日志”默认标成进行中：
+    // 运行中只把命中过的最后一个阶段标进行中，其余未命中保持等待，避免假进度。
+    let lastIdx = -1
+    const hitIdx = new Set<number>()
+    for (const entry of logs) {
+      if (!entry.stage) continue
+      const idx = STAGE_NODES.findIndex((n) => n.id === entry.stage)
+      if (idx >= 0) {
+        hitIdx.add(idx)
+        if (idx > lastIdx) lastIdx = idx
+      }
+    }
+    if (lastIdx < 0) return STAGE_NODES.map(() => 'waiting' as NodeState)
+    if (outcome?.success) {
+      return STAGE_NODES.map((_, i) => (i <= lastIdx ? 'done' : 'waiting'))
+    }
+    if (outcome && !outcome.success) {
+      return STAGE_NODES.map((_, i) => {
+        if (i < lastIdx) return 'done' as NodeState
+        if (i === lastIdx) return 'failed' as NodeState
+        return 'waiting' as NodeState
+      })
+    }
+    // 运行中 / 尚未返回：命中阶段之前且确实出现过的标完成；最后一个命中标进行中；其余等待。
+    return STAGE_NODES.map((_, i) => {
+      if (i === lastIdx) return 'running' as NodeState
+      if (i < lastIdx && hitIdx.has(i)) return 'done' as NodeState
+      return 'waiting' as NodeState
+    })
+  }, [logs, outcome])
+
+  const overallText = running
+    ? '执行中…'
+    : outcome
+      ? outcome.success
+        ? '执行完成（成功）'
+        : `执行失败（退出码 ${outcome.code ?? '未知'}）`
+      : logs.length
+        ? '已收到日志，等待完成…'
+        : '等待执行'
 
   async function onCheck() {
     setChecking(true)
@@ -158,16 +729,101 @@ function PipelinePage() {
     }
   }
 
+  async function execute(dryRun: boolean) {
+    if (!config.projectDir.trim()) {
+      setError('请先到「项目配置」页选择项目目录，再执行预演/发布。')
+      return
+    }
+    setRunning(true)
+    setOutcome(null)
+    setError('')
+    setLogs([])
+    setDismissedDiagIds(new Set())
+    setLogOpen(true)
+    try {
+      const result = await invoke<{ success: boolean; code: number | null }>('run_release', {
+        projectDir: config.projectDir,
+        dryRun,
+      })
+      setOutcome({ success: result.success, code: result.code ?? null })
+      if (!result.success) {
+        setError(`JReleaser 执行结束：失败（退出码 ${result.code ?? '未知'}）。日志已保留，可查看下方诊断卡片。`)
+      }
+    } catch (e) {
+      setOutcome({ success: false, code: null })
+      setError(errMsg(e))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  async function onPublish() {
+    if (!config.projectDir.trim()) {
+      setError('请先到「项目配置」页选择项目目录，再执行正式发布。')
+      return
+    }
+    try {
+      const confirmed = await ask(
+        `确定要正式发布吗？\n\n这将以 dry-run = false 正式创建 GitHub Release（不可当作预演）。\n项目目录：${config.projectDir}\n\n请确认配置已保存且产物无误。`,
+        { title: '正式发布确认', kind: 'warning' },
+      )
+      if (!confirmed) return
+    } catch {
+      /* 非桌面环境或对话框不可用时不执行，回到自绘提示 */
+      setError('当前环境无法弹出确认框，已为安全起见取消正式发布。请在桌面应用内操作。')
+      return
+    }
+    void execute(false)
+  }
+
+  const stateMeta: Record<NodeState, { label: string; icon: typeof Clock }> = {
+    waiting: { label: '等待', icon: Clock },
+    running: { label: '进行中', icon: Loader2 },
+    done: { label: '已完成', icon: Check },
+    failed: { label: '失败', icon: XCircle },
+  }
+
   return (
     <>
       <div className="panel">
-        <h3>内置发布引擎</h3>
-        <p className="panel-desc">检测应用内置的 JReleaser standalone 是否可用。正式发布操作将在后续步骤接入。</p>
-        <div className="form-actions">
-          <button type="button" className="btn btn-primary" disabled={checking} onClick={() => void onCheck()}>
+        <h3>发布执行</h3>
+        <p className="panel-desc">当前项目目录：{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">尚未选择 —— 请先去「项目配置」页选择，预演与发布按钮依赖此目录。</span>}</p>
+
+        <div className="pipeline-track" role="list" aria-label="流水线阶段">
+          {STAGE_NODES.map((node, i) => {
+            const state = nodeStates[i]
+            const meta = stateMeta[state]
+            const Icon = meta.icon
+            return (
+              <div key={node.id} role="listitem" className={`pipe-node pipe-${state}`}>
+                <span className="pipe-icon" aria-hidden="true">
+                  <Icon size={15} strokeWidth={1.8} className={state === 'running' ? 'spin' : undefined} />
+                </span>
+                <span className="pipe-label">{node.label}</span>
+                <span className="pipe-sub">{node.sub}</span>
+                <span className={`pipe-state pipe-state-${state}`}>{meta.label}</span>
+                {i < STAGE_NODES.length - 1 && <span className="pipe-arrow" aria-hidden="true">→</span>}
+              </div>
+            )
+          })}
+        </div>
+        <p className="status-line" role="status" aria-live="polite">
+          <span className={outcome?.success ? 'status-dot status-dot-ok' : outcome && !outcome.success ? 'status-dot status-dot-fail' : 'status-dot'} />
+          总状态：{overallText}{running ? '（按钮已禁用，等待子进程结束）' : ''}
+        </p>
+
+        <div className="form-actions save-row">
+          <button type="button" className="btn btn-primary btn-dry" disabled={running || !config.projectDir.trim()} onClick={() => void execute(true)}>
+            <Play size={14} strokeWidth={1.7} /> {running ? '执行中…' : '模拟预演 (Dry-Run)'}
+          </button>
+          <button type="button" className="btn btn-danger" disabled={running || !config.projectDir.trim()} onClick={() => void onPublish()}>
+            <Send size={14} strokeWidth={1.7} /> {running ? '执行中…' : '正式发布'}
+          </button>
+          <button type="button" className="btn btn-ghost" disabled={checking} onClick={() => void onCheck()}>
             <Terminal size={14} strokeWidth={1.7} /> {checking ? '检测中…' : '检测内置引擎'}
           </button>
         </div>
+        {!config.projectDir.trim() && <p className="field-hint field-hint-warn">未选目录：上方预演/正式发布已禁用，请先去配置页选择项目目录。</p>}
         {checking && <p className="status-line" role="status">正在运行内置引擎并读取版本信息…</p>}
         {version && (
           <div className="engine-result">
@@ -177,88 +833,125 @@ function PipelinePage() {
         )}
         {error && <p className="error-text" role="alert">{error}</p>}
       </div>
-      <div className="panel">
-        <h3>流水线日志</h3>
-        <p className="panel-desc">发布执行时，子进程输出将在这里实时显示；当前为日志通道预留区域。</p>
-        <div className="log-box" ref={logBoxRef} aria-label="流水线日志">
-          {logs.length === 0 ? (
-            <p className="log-empty">暂无日志。执行发布后将在这里实时显示输出。</p>
-          ) : (
-            logs.map((entry, i) => (
-              <div className="log-line" key={`${entry.timestamp}-${i}`}>
-                {entry.stage && <span className="stage-chip">{entry.stage}</span>}
-                <span className="log-stream">[{entry.stream}]</span> {entry.line}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    </>
-  )
-}
 
-function ProjectPlaceholder() {
-  return (
-    <>
-      <div className="empty-state flex flex-col items-center text-center" role="status">
-        <div className="empty-icon"><Settings2 size={27} strokeWidth={1.35} /></div>
-        <h3>项目配置待接入</h3>
-        <p>后续可选择或拖入产物目录，通过表单生成标准 jreleaser.yml。</p>
-        <span className="empty-note">当前版本仅提供界面预览</span>
-      </div>
-      <div className="feature-grid grid grid-cols-2 gap-4">
-        <div className="feature-card">
-          <div className="flex items-center justify-between"><Folder size={18} strokeWidth={1.5} /><span className="planned">规划中</span></div>
-          <h3>产物目录</h3><p>选择或拖入本地构建产物</p>
+      {diagnostics.length > 0 && (
+        <div className="diag-list" aria-label="错误诊断">
+          {diagnostics.map((d) => (
+            <div key={d.id} className="diag-card" role="alert">
+              <div className="diag-head">
+                <AlertTriangle size={15} strokeWidth={1.8} />
+                <strong>{d.title}</strong>
+                <button
+                  type="button"
+                  className="diag-close"
+                  aria-label={`关闭诊断：${d.title}`}
+                  onClick={() => setDismissedDiagIds((prev) => new Set(prev).add(d.id))}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <p className="diag-detail">{d.detail}</p>
+              <p className="diag-action">建议：{d.action}</p>
+            </div>
+          ))}
         </div>
-        <div className="feature-card">
-          <div className="flex items-center justify-between"><GitBranch size={18} strokeWidth={1.5} /><span className="planned">规划中</span></div>
-          <h3>发布配置</h3><p>生成标准 jreleaser.yml</p>
+      )}
+
+      <div className="panel">
+        <div className="log-head">
+          <div>
+            <h3>流水线日志</h3>
+            <p className="panel-desc">发布执行时子进程输出在这里实时显示，顶部节点由日志阶段驱动；失败时日志现场保留不清空。</p>
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLogOpen((v) => !v)} aria-expanded={logOpen}>
+            {logOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {logOpen ? '折叠日志' : '展开日志'}
+          </button>
         </div>
+        {logOpen && (
+          <div className="log-box" ref={logBoxRef} aria-label="流水线日志">
+            {logs.length === 0 ? (
+              <p className="log-empty">暂无日志。执行预演或发布后将在这里实时显示输出。</p>
+            ) : (
+              logs.map((entry, i) => (
+                <div className="log-line" key={`${entry.timestamp}-${i}`}>
+                  {entry.stage && <span className="stage-chip">{entry.stage}</span>}
+                  <span className="log-stream">[{entry.stream}]</span> {entry.line}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+        {!logOpen && <p className="hint">日志已折叠（共 {logs.length} 行），点「展开日志」查看。</p>}
       </div>
-      <div className="architecture-note flex items-center gap-2"><ArrowUpRight size={14} /><span>后续由 Rust 子进程运行内置 JReleaser standalone</span></div>
     </>
   )
 }
 
 export default function App() {
   const [activeId, setActiveId] = useState<string>('project')
+  const [config, setConfig] = useState<ProjectConfigState>({
+    projectDir: '',
+    name: '',
+    version: '',
+    description: '',
+    owner: '',
+    repo: '',
+    artifacts: [],
+    javaGroupId: '',
+    copyright: '',
+    authors: '',
+    license: '',
+    homepage: '',
+    documentation: '',
+  })
+  const [configExists, setConfigExists] = useState(false)
   const page = pages.find((item) => item.id === activeId) ?? pages[0]
 
+  const setConfigField = useCallback((patch: Partial<ProjectConfigState>) => {
+    setConfig((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  const shared = useMemo<SharedState>(
+    () => ({ config, setConfigField, configExists, setConfigExists }),
+    [config, setConfigField, configExists],
+  )
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar flex flex-col">
-        <div className="brand flex items-center gap-3">
-          <span className="brand-icon"><Box size={21} strokeWidth={1.6} /></span>
-          <div><div className="brand-name">JReleaser</div><div className="brand-subtitle">Studio</div></div>
-        </div>
-        <div className="nav-caption">工作空间</div>
-        <nav aria-label="工作空间" className="flex flex-col gap-1">
-          {pages.map(({ id, label, icon: Icon }) => (
-            <button key={id} type="button" onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
-              <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
-              {id === activeId && <span className="active-dot" />}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-footer mt-auto">
-          <div className="flex items-center gap-2"><span className="status-dot" />Tauri 桌面应用</div>
-          <div className="version">v0.1.0 <span>macOS / Windows</span></div>
-        </div>
-      </aside>
-      <main className="workspace flex min-w-0 flex-col">
-        <header className="topbar flex items-center gap-2"><span>工作空间</span><ChevronRight size={13} /><span className="current-page">{page.label}</span></header>
-        <section key={page.id} className="page-content" aria-labelledby="page-title">
-          <div className="page-heading flex items-start justify-between gap-4">
-            <div><h1 id="page-title">{page.label}</h1><p>{page.description}</p></div>
-            {page.id === 'project' && <span className="shell-label">功能待接入</span>}
+    <SharedContext.Provider value={shared}>
+      <div className="app-shell">
+        <aside className="sidebar flex flex-col">
+          <div className="brand flex items-center gap-3">
+            <span className="brand-icon"><Box size={21} strokeWidth={1.6} /></span>
+            <div><div className="brand-name">JReleaser</div><div className="brand-subtitle">Studio</div></div>
           </div>
-          {page.id === 'project' && <ProjectPlaceholder />}
-          {page.id === 'keys' && <KeysPage />}
-          {page.id === 'pipeline' && <PipelinePage />}
-        </section>
-        <footer className="workspace-footer mt-auto flex justify-between gap-3"><span>JReleaser Studio</span><span>发布工作空间</span></footer>
-      </main>
-    </div>
+          <div className="nav-caption">工作空间</div>
+          <nav aria-label="工作空间" className="flex flex-col gap-1">
+            {pages.map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
+                <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
+                {id === activeId && <span className="active-dot" />}
+              </button>
+            ))}
+          </nav>
+          <div className="sidebar-footer mt-auto">
+            <div className="flex items-center gap-2"><span className="status-dot" />Tauri 桌面应用</div>
+            <div className="version">v0.1.0 <span>macOS / Windows</span></div>
+          </div>
+        </aside>
+        <main className="workspace flex min-w-0 flex-col">
+          <header className="topbar flex items-center gap-2"><span>工作空间</span><ChevronRight size={13} /><span className="current-page">{page.label}</span></header>
+          <section key={page.id} className="page-content" aria-labelledby="page-title">
+            <div className="page-heading flex items-start justify-between gap-4">
+              <div><h1 id="page-title">{page.label}</h1><p>{page.description}</p></div>
+              {page.id === 'project' && <span className="shell-label">配置实时生成 YAML</span>}
+            </div>
+            {page.id === 'project' && <ProjectPage />}
+            {page.id === 'keys' && <KeysPage />}
+            {page.id === 'pipeline' && <PipelinePage />}
+          </section>
+          <footer className="workspace-footer mt-auto flex justify-between gap-3"><span>JReleaser Studio</span><span>发布工作空间</span></footer>
+        </main>
+      </div>
+    </SharedContext.Provider>
   )
 }
