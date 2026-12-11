@@ -1,16 +1,229 @@
-import { useState } from 'react'
-import { ArrowUpRight, Box, ChevronRight, Folder, GitBranch, KeyRound, Layers3, LockKeyhole, Rocket, Settings2, Terminal } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { ArrowUpRight, Box, ChevronRight, Folder, GitBranch, KeyRound, Rocket, Settings2, Terminal, Trash2 } from 'lucide-react'
 
 const pages = [
-  { id: 'project', label: '项目配置', icon: Settings2, title: '为下一次发布做好准备', description: '从产物目录开始，逐步组织你的发布配置。', emptyTitle: '项目配置待接入', emptyDescription: '后续可选择或拖入产物目录，通过表单生成标准 jreleaser.yml。', details: [{ icon: Folder, title: '产物目录', text: '选择或拖入本地构建产物' }, { icon: GitBranch, title: '发布配置', text: '生成标准 jreleaser.yml' }] },
-  { id: 'keys', label: '密钥管理', icon: KeyRound, title: '让凭据留在系统钥匙串', description: '集中管理发布所需的 GitHub 访问凭据。', emptyTitle: '系统密钥管理待接入', emptyDescription: '后续通过系统钥匙串或凭据管理器保存 GitHub Token，并在发布时读取。', details: [{ icon: LockKeyhole, title: '系统凭据存储', text: '使用系统原生的安全存储' }, { icon: KeyRound, title: 'GitHub Token', text: '按发布任务读取授权凭据' }] },
-  { id: 'pipeline', label: '发布流水线', icon: Rocket, title: '清晰掌握每一次发布', description: '在一个地方查看验证、发布与执行日志。', emptyTitle: '发布流水线待接入', emptyDescription: '后续支持 Dry-run 与正式发布，并实时展示 Rust 子进程执行 standalone 的日志。', details: [{ icon: Terminal, title: 'Dry-run 与正式发布', text: '验证配置并执行发布流程' }, { icon: Layers3, title: '可视化执行日志', text: '查看各阶段状态与执行输出' }] },
+  { id: 'project', label: '项目配置', icon: Settings2, description: '从产物目录开始，逐步组织你的发布配置。' },
+  { id: 'keys', label: '密钥管理', icon: KeyRound, description: '集中管理发布所需的 GitHub 访问凭据。' },
+  { id: 'pipeline', label: '发布流水线', icon: Rocket, description: '在一个地方查看验证、发布与执行日志。' },
 ] as const
+
+type LogEvent = {
+  stream: string
+  line: string
+  stage: string | null
+  timestamp: number
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+function KeysPage() {
+  const [token, setToken] = useState('')
+  const [savedMasked, setSavedMasked] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const value = await invoke<string | null>('get_secret')
+        if (!cancelled) setSavedMasked(value)
+      } catch (e) {
+        if (!cancelled) setError(errMsg(e))
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [])
+
+  async function onSave() {
+    const value = token.trim()
+    if (!value) {
+      setError('请输入 GitHub Token 后再保存')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const masked = await invoke<string>('save_secret', { token: value })
+      setSavedMasked(masked)
+      setToken('')
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onDelete() {
+    setBusy(true)
+    setError('')
+    try {
+      await invoke('delete_secret')
+      setSavedMasked(null)
+      setToken('')
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const statusText = loading
+    ? '状态：正在读取系统钥匙串…'
+    : savedMasked
+      ? `状态：已保存（${savedMasked}）`
+      : '状态：未保存'
+
+  return (
+    <div className="panel">
+      <h3>GitHub Token</h3>
+      <p className="panel-desc">Token 保存在操作系统钥匙串 / 凭据管理器中，发布时由后端读取并通过环境变量注入，页面只显示脱敏值。</p>
+      <form
+        className="token-form"
+        onSubmit={(e) => { e.preventDefault(); void onSave() }}
+      >
+        <div className="field">
+          <label htmlFor="github-token">GitHub 访问令牌</label>
+          <input
+            id="github-token"
+            type="password"
+            className="token-input"
+            placeholder="粘贴 GitHub Token（ghp_…）"
+            value={token}
+            autoComplete="off"
+            onChange={(e) => setToken(e.target.value)}
+          />
+        </div>
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary" disabled={busy || loading}>
+            {busy ? '处理中…' : '保存到系统钥匙串'}
+          </button>
+          <button type="button" className="btn btn-ghost" disabled={busy || loading || !savedMasked} onClick={() => void onDelete()}>
+            <Trash2 size={14} strokeWidth={1.7} /> 删除
+          </button>
+        </div>
+      </form>
+      <p className="status-line" role="status" aria-live="polite">
+        <span className={savedMasked ? 'status-dot status-dot-ok' : 'status-dot'} />
+        {statusText}
+      </p>
+      {error && <p className="error-text" role="alert">{error}</p>}
+      <p className="hint">仅保存在本机系统钥匙串中，不写入项目文件、YAML 或浏览器存储。</p>
+    </div>
+  )
+}
+
+function PipelinePage() {
+  const [checking, setChecking] = useState(false)
+  const [version, setVersion] = useState('')
+  const [error, setError] = useState('')
+  const [logs, setLogs] = useState<LogEvent[]>([])
+  const logBoxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    listen<LogEvent>('jreleaser-log', (event) => {
+      if (!cancelled) setLogs((prev) => [...prev.slice(-499), event.payload])
+    }).then((u) => {
+      if (cancelled) u()
+      else unlisten = u
+    }).catch(() => { /* 非桌面预览环境忽略事件监听 */ })
+    return () => { cancelled = true; unlisten?.() }
+  }, [])
+
+  useEffect(() => {
+    const el = logBoxRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [logs])
+
+  async function onCheck() {
+    setChecking(true)
+    setError('')
+    setVersion('')
+    try {
+      const value = await invoke<string>('check_engine')
+      setVersion(value.trim())
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <>
+      <div className="panel">
+        <h3>内置发布引擎</h3>
+        <p className="panel-desc">检测应用内置的 JReleaser standalone 是否可用。正式发布操作将在后续步骤接入。</p>
+        <div className="form-actions">
+          <button type="button" className="btn btn-primary" disabled={checking} onClick={() => void onCheck()}>
+            <Terminal size={14} strokeWidth={1.7} /> {checking ? '检测中…' : '检测内置引擎'}
+          </button>
+        </div>
+        {checking && <p className="status-line" role="status">正在运行内置引擎并读取版本信息…</p>}
+        {version && (
+          <div className="engine-result">
+            <span className="result-label">内置引擎版本</span>
+            <pre className="version-box">{version}</pre>
+          </div>
+        )}
+        {error && <p className="error-text" role="alert">{error}</p>}
+      </div>
+      <div className="panel">
+        <h3>流水线日志</h3>
+        <p className="panel-desc">发布执行时，子进程输出将在这里实时显示；当前为日志通道预留区域。</p>
+        <div className="log-box" ref={logBoxRef} aria-label="流水线日志">
+          {logs.length === 0 ? (
+            <p className="log-empty">暂无日志。执行发布后将在这里实时显示输出。</p>
+          ) : (
+            logs.map((entry, i) => (
+              <div className="log-line" key={`${entry.timestamp}-${i}`}>
+                {entry.stage && <span className="stage-chip">{entry.stage}</span>}
+                <span className="log-stream">[{entry.stream}]</span> {entry.line}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
+function ProjectPlaceholder() {
+  return (
+    <>
+      <div className="empty-state flex flex-col items-center text-center" role="status">
+        <div className="empty-icon"><Settings2 size={27} strokeWidth={1.35} /></div>
+        <h3>项目配置待接入</h3>
+        <p>后续可选择或拖入产物目录，通过表单生成标准 jreleaser.yml。</p>
+        <span className="empty-note">当前版本仅提供界面预览</span>
+      </div>
+      <div className="feature-grid grid grid-cols-2 gap-4">
+        <div className="feature-card">
+          <div className="flex items-center justify-between"><Folder size={18} strokeWidth={1.5} /><span className="planned">规划中</span></div>
+          <h3>产物目录</h3><p>选择或拖入本地构建产物</p>
+        </div>
+        <div className="feature-card">
+          <div className="flex items-center justify-between"><GitBranch size={18} strokeWidth={1.5} /><span className="planned">规划中</span></div>
+          <h3>发布配置</h3><p>生成标准 jreleaser.yml</p>
+        </div>
+      </div>
+      <div className="architecture-note flex items-center gap-2"><ArrowUpRight size={14} /><span>后续由 Rust 子进程运行内置 JReleaser standalone</span></div>
+    </>
+  )
+}
 
 export default function App() {
   const [activeId, setActiveId] = useState<string>('project')
   const page = pages.find((item) => item.id === activeId) ?? pages[0]
-  const PageIcon = page.icon
 
   return (
     <div className="app-shell">
@@ -29,7 +242,7 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-footer mt-auto">
-          <div className="flex items-center gap-2"><span className="status-dot" />桌面外壳预览</div>
+          <div className="flex items-center gap-2"><span className="status-dot" />Tauri 桌面应用</div>
           <div className="version">v0.1.0 <span>macOS / Windows</span></div>
         </div>
       </aside>
@@ -38,24 +251,11 @@ export default function App() {
         <section key={page.id} className="page-content" aria-labelledby="page-title">
           <div className="page-heading flex items-start justify-between gap-4">
             <div><h1 id="page-title">{page.label}</h1><p>{page.description}</p></div>
-            <span className="shell-label">功能待接入</span>
+            {page.id === 'project' && <span className="shell-label">功能待接入</span>}
           </div>
-          <div className="section-intro"><h2>{page.title}</h2></div>
-          <div className="empty-state flex flex-col items-center text-center" role="status">
-            <div className="empty-icon"><PageIcon size={27} strokeWidth={1.35} /></div>
-            <h3>{page.emptyTitle}</h3>
-            <p>{page.emptyDescription}</p>
-            <span className="empty-note">当前版本仅提供界面预览</span>
-          </div>
-          <div className="feature-grid grid grid-cols-2 gap-4">
-            {page.details.map(({ icon: Icon, title, text }) => (
-              <div className="feature-card" key={title}>
-                <div className="flex items-center justify-between"><Icon size={18} strokeWidth={1.5} /><span className="planned">规划中</span></div>
-                <h3>{title}</h3><p>{text}</p>
-              </div>
-            ))}
-          </div>
-          <div className="architecture-note flex items-center gap-2"><ArrowUpRight size={14} /><span>后续由 Rust 子进程运行内置 JReleaser standalone</span></div>
+          {page.id === 'project' && <ProjectPlaceholder />}
+          {page.id === 'keys' && <KeysPage />}
+          {page.id === 'pipeline' && <PipelinePage />}
         </section>
         <footer className="workspace-footer mt-auto flex justify-between gap-3"><span>JReleaser Studio</span><span>发布工作空间</span></footer>
       </main>

@@ -6,3 +6,6 @@ dist/
 src-tauri/target/
 *.local
 .DS_Store
+
+# 本地下载的内置 JReleaser 运行时（由 scripts/download-jreleaser.sh 生成）
+src-tauri/resources/jreleaser/
