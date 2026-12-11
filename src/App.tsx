@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openDialog, ask } from '@tauri-apps/plugin-dialog'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
-import { AlertTriangle, Box, Check, ChevronDown, ChevronRight, Clock, File, FolderOpen, KeyRound, Loader2, Play, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
+import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 import { SettingsModal } from './components/SettingsModal'
 import { SettingsProvider, useI18n } from './i18n'
@@ -76,6 +78,14 @@ function relativeOrNull(projectDir: string, target: string): string | null {
     return file.slice(dir.length + 1)
   }
   return null
+}
+
+const ARTIFACT_SUFFIXES = ['.tar.gz', '.dmg', '.exe', '.zip', '.msi', '.pkg', '.tgz'] as const
+
+/** 拖拽入选判断：产物扩展名（.tar.gz 双后缀特判，大小写不敏感）。 */
+function isArtifactPath(path: string): boolean {
+  const lower = toPosix(path).toLowerCase()
+  return ARTIFACT_SUFFIXES.some((suffix) => lower.endsWith(suffix))
 }
 
 /** 引擎校验必填、但表单里可选填的项目元数据键（留空时预演会被引擎拦，保存不拦）。 */
@@ -180,12 +190,23 @@ function configFromParsed(parsed: unknown, projectDir: string): Partial<ProjectC
 
 /* ---------------- 密钥管理页（保持第 2 步行为） ---------------- */
 
+type VerifyResult = {
+  status: 'ok' | 'invalid' | 'forbidden' | 'rate_limited' | 'network' | 'no_token' | 'http' | string
+  login?: string | null
+  repoScope?: 'yes' | 'no' | 'unknown' | null
+  httpCode?: number | null
+}
+
 function KeysPage() {
   const { t } = useI18n()
   const [token, setToken] = useState('')
   const [savedMasked, setSavedMasked] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  // 测活与保存/删除分离：verifying 时只禁测试+保存+删除，不复用 busy 把状态搞混。
+  const [verifying, setVerifying] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null)
+  const [verifyHint, setVerifyHint] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -215,10 +236,56 @@ function KeysPage() {
       const masked = await invoke<string>('save_secret', { token: value })
       setSavedMasked(masked)
       setToken('')
+      // 保存后测试结果清空，避免拿旧 Token 的测活结论误导当前凭据。
+      setVerifyResult(null)
+      setVerifyHint('')
     } catch (e) {
       setError(`${t.keys.errorPrefix}${errMsg(e)}`)
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function onTestConnection() {
+    // 未保存 Token 时测试按钮可点，但只给友好提示、不白屏、不调后端。
+    if (!savedMasked) {
+      setVerifyResult(null)
+      setVerifyHint(t.keys.testNeedSaved)
+      setError('')
+      return
+    }
+    setVerifying(true)
+    setVerifyHint('')
+    setError('')
+    try {
+      const result = await invoke<VerifyResult>('verify_github_token')
+      setVerifyResult(result)
+      setVerifyHint('')
+    } catch {
+      // 后端含糊细节不外泄，只显示本地化通用文案。
+      setVerifyResult(null)
+      setVerifyHint(t.keys.testFailed)
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  function verifyFailureText(result: VerifyResult): string {
+    switch (result.status) {
+      case 'invalid':
+        return t.keys.testInvalid
+      case 'forbidden':
+        return t.keys.testForbidden
+      case 'rate_limited':
+        return t.keys.testRateLimited
+      case 'network':
+        return t.keys.testNetwork
+      case 'no_token':
+        return t.keys.testNoToken
+      case 'http':
+        return t.keys.testHttpError(String(result.httpCode ?? t.common.unknown))
+      default:
+        return t.keys.testFailed
     }
   }
 
@@ -229,6 +296,8 @@ function KeysPage() {
       await invoke('delete_secret')
       setSavedMasked(null)
       setToken('')
+      setVerifyResult(null)
+      setVerifyHint('')
     } catch (e) {
       setError(`${t.keys.errorPrefix}${errMsg(e)}`)
     } finally {
@@ -263,10 +332,13 @@ function KeysPage() {
           />
         </div>
         <div className="form-actions">
-          <button type="submit" className="btn btn-primary" disabled={busy || loading}>
+          <button type="submit" className="btn btn-primary" disabled={busy || verifying || loading}>
             {busy ? t.keys.saving : t.keys.save}
           </button>
-          <button type="button" className="btn btn-ghost" disabled={busy || loading || !savedMasked} onClick={() => void onDelete()}>
+          <button type="button" className="btn btn-ghost" disabled={busy || verifying || loading} onClick={() => void onTestConnection()}>
+            <Activity size={14} strokeWidth={1.7} /> {verifying ? t.keys.testing : t.keys.testConnection}
+          </button>
+          <button type="button" className="btn btn-ghost" disabled={busy || verifying || loading || !savedMasked} onClick={() => void onDelete()}>
             <Trash2 size={14} strokeWidth={1.7} /> {t.keys.delete}
           </button>
         </div>
@@ -275,6 +347,25 @@ function KeysPage() {
         <span className={savedMasked ? 'status-dot status-dot-ok' : 'status-dot'} />
         {statusText}
       </p>
+      {verifyHint && <p className="status-line verify-result" role="status" aria-live="polite">{verifyHint}</p>}
+      {verifyResult?.status === 'ok' && verifyResult.login && (
+        <p className="status-line verify-result" role="status" aria-live="polite">
+          <span className="status-dot status-dot-ok" />
+          {t.keys.connected(verifyResult.login)}
+          {' · '}
+          {verifyResult.repoScope === 'yes'
+            ? t.keys.repoYes
+            : verifyResult.repoScope === 'no'
+              ? t.keys.repoNo
+              : t.keys.repoUnknown}
+        </p>
+      )}
+      {verifyResult && verifyResult.status !== 'ok' && (
+        <p className="status-line verify-result" role="alert">
+          <span className="status-dot status-dot-fail" />
+          {verifyFailureText(verifyResult)}
+        </p>
+      )}
       {error && <p className="error-text" role="alert">{error}</p>}
       <p className="hint">{t.keys.hint}</p>
     </div>
@@ -298,6 +389,11 @@ function ProjectPage() {
   const [hasInteracted, setHasInteracted] = useState(false)
   const [saveAttempted, setSaveAttempted] = useState(false)
   const [metaNotice, setMetaNotice] = useState('')
+  const [dragOver, setDragOver] = useState(false)
+  // 拖拽事件是整窗事件且只注册一次：用 ref 镜像最新 projectDir/artifacts/词典，
+  // 处理函数读 ref 而非闭包旧值，避免 stale closure，也不必随 config 变化反复注销重注册。
+  const dragContextRef = useRef({ projectDir: config.projectDir, artifacts: config.artifacts, tp })
+  dragContextRef.current = { projectDir: config.projectDir, artifacts: config.artifacts, tp }
 
   function markTouched(key: keyof ProjectConfigState) {
     setTouchedKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
@@ -414,6 +510,68 @@ function ProjectPage() {
       setNotice(tp.artifactsAddFailedNotice(errMsg(e)))
     }
   }
+
+  // Tauri 整窗拖放（getCurrentWebview().onDragDropEvent）：effect 只注册一次，
+  // 卸载时 unlisten；处理函数从 ref 读最新目录/产物/词典，防 stale closure 与重复注册。
+  // 局限：drop 落点是否精确落在产物区内无法凭整窗事件判定，以 enter 命中为准——
+  // 拖到窗口任意位置松手也会加入产物，产物区高亮仅为反馈。
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload
+        const { projectDir, artifacts, tp: texts } = dragContextRef.current
+        if (payload.type === 'enter') {
+          if (payload.paths.some(isArtifactPath)) setDragOver(true)
+          return
+        }
+        if (payload.type === 'over') return
+        if (payload.type === 'leave') {
+          setDragOver(false)
+          return
+        }
+        // drop
+        setDragOver(false)
+        const accepted = payload.paths.filter(isArtifactPath)
+        const ignored = payload.paths.length - accepted.length
+        if (!projectDir) {
+          setNotice(texts.dragNeedFolder)
+          return
+        }
+        const fresh: string[] = []
+        for (const file of accepted) {
+          if (!artifacts.includes(file) && !fresh.includes(file)) fresh.push(file)
+        }
+        if (fresh.length === 0) {
+          if (ignored > 0) setNotice(texts.dragIgnoredFiles(ignored))
+          else setNotice(texts.artifactsAddedNotice)
+          return
+        }
+        markTouched('artifacts')
+        noteInteraction()
+        setConfigField({ artifacts: [...artifacts, ...fresh] })
+        dragContextRef.current = { ...dragContextRef.current, artifacts: [...artifacts, ...fresh] }
+        const outside = fresh.filter((f) => !relativeOrNull(projectDir, f))
+        if (outside.length > 0 && ignored > 0) {
+          setNotice(`${texts.artifactsAddedOutsideNotice(outside.length)} ${texts.dragIgnoredFiles(ignored)}`)
+        } else if (outside.length > 0) {
+          setNotice(texts.artifactsAddedOutsideNotice(outside.length))
+        } else if (ignored > 0) {
+          setNotice(texts.artifactsAddedAndIgnoredNotice(ignored))
+        } else {
+          setNotice(texts.artifactsAddedNotice)
+        }
+      })
+      .then((u) => {
+        if (cancelled) u()
+        else unlisten = u
+      })
+      .catch(() => { /* 非桌面预览环境忽略拖拽监听 */ })
+    return () => { cancelled = true; unlisten?.() }
+    // 只注册一次；markTouched/noteInteraction/setConfigField 均为 App 层稳定回调，读值走 ref。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function removeArtifact(abs: string) {
     noteInteraction()
@@ -602,13 +760,14 @@ function ProjectPage() {
             </div>
           </div>
 
-          <div className="field artifact-block">
+          <div className={`field artifact-block${dragOver ? ' drag-over' : ''}`}>
             <label>{tp.artifactsLabel}</label>
             <div className="row-actions">
               <button type="button" className="btn" onClick={() => void onPickArtifacts()} disabled={!config.projectDir}>
                 <File size={14} strokeWidth={1.7} /> {tp.addArtifacts}
               </button>
               {!config.projectDir && <span className="field-hint">{tp.artifactsNeedFolder}</span>}
+              <span className="field-hint">{tp.dragHint}</span>
             </div>
             {config.artifacts.length === 0 ? (
               showFieldWarn('artifacts') ? (
@@ -683,7 +842,9 @@ const STAGE_IDS = ['checksum', 'sign', 'release', 'package', 'announce'] as cons
 
 type NodeState = 'waiting' | 'running' | 'done' | 'failed'
 
-type RunOutcome = { success: boolean; code: number | null } | null
+type RunOutcome = { success: boolean; code: number | null; cancelled?: boolean } | null
+
+type RunReleaseResult = { success: boolean; code: number | null; cancelled?: boolean }
 
 function PipelinePage() {
   const { t, locale } = useI18n()
@@ -694,6 +855,8 @@ function PipelinePage() {
   const [error, setError] = useState('')
   const [logs, setLogs] = useState<LogEvent[]>([])
   const [running, setRunning] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [runDryRun, setRunDryRun] = useState<boolean | null>(null)
   const [outcome, setOutcome] = useState<RunOutcome>(null)
   const [logOpen, setLogOpen] = useState(false)
   const [dismissedDiagIds, setDismissedDiagIds] = useState<Set<string>>(new Set())
@@ -753,12 +916,16 @@ function PipelinePage() {
   const overallText = running
     ? tpl.running
     : outcome
-      ? outcome.success
-        ? tpl.overallSuccess
-        : tpl.overallFailed(String(outcome.code ?? t.common.unknown))
+      ? outcome.cancelled
+        ? tpl.overallCancelled
+        : outcome.success
+          ? tpl.overallSuccess
+          : tpl.overallFailed(String(outcome.code ?? t.common.unknown))
       : logs.length
         ? tpl.overallWaitingLogs
         : tpl.overallIdle
+  const githubUrl = `https://github.com/${encodeURIComponent(config.owner.trim())}/${encodeURIComponent(config.repo.trim())}/releases`
+  const showGitHubButton = Boolean(outcome?.success && !outcome.cancelled && runDryRun === false && config.owner.trim() && config.repo.trim())
 
   async function onCheck() {
     setChecking(true)
@@ -780,18 +947,24 @@ function PipelinePage() {
       return
     }
     setRunning(true)
+    setCancelling(false)
     setOutcome(null)
+    setRunDryRun(dryRun)
     setError('')
     setLogs([])
     setDismissedDiagIds(new Set())
     setLogOpen(true)
     try {
-      const result = await invoke<{ success: boolean; code: number | null }>('run_release', {
+      const result = await invoke<RunReleaseResult>('run_release', {
         projectDir: config.projectDir,
         dryRun,
       })
-      setOutcome({ success: result.success, code: result.code ?? null })
-      if (!result.success) {
+      const cancelled = Boolean(result.cancelled)
+      setOutcome({ success: cancelled ? false : result.success, code: result.code ?? null, cancelled })
+      if (cancelled) {
+        // 取消不弹红色失败通知：以灰字说明行呈现，并保持节点失败态（不标 done）。
+        setError(tpl.cancelledNotice)
+      } else if (!result.success) {
         setError(tpl.failedNotice(String(result.code ?? t.common.unknown)))
       }
     } catch (e) {
@@ -799,6 +972,37 @@ function PipelinePage() {
       setError(errMsg(e))
     } finally {
       setRunning(false)
+      setCancelling(false)
+    }
+  }
+
+  async function onCancel() {
+    if (cancelling || !running) return
+    setCancelling(true)
+    setError('')
+    try {
+      await invoke<{ cancelled: boolean }>('cancel_release')
+      // 后端不额外 emit 取消行：前端在日志尾追加一条本地化系统行（stream:'system'）。
+      setLogs((prev) => [
+        ...prev.slice(-499),
+        { stream: 'system', line: tpl.cancelledLog, stage: null, timestamp: Date.now() },
+      ])
+    } catch {
+      setError(tpl.cancelFailed)
+      setCancelling(false)
+    }
+  }
+
+  async function onOpenGitHub() {
+    if (!config.owner.trim() || !config.repo.trim()) {
+      setError(tpl.githubUrlMissing)
+      return
+    }
+    setError('')
+    try {
+      await openUrl(githubUrl)
+    } catch {
+      setError(tpl.openGitHubFailed)
     }
   }
 
@@ -864,6 +1068,16 @@ function PipelinePage() {
           <button type="button" className="btn btn-danger" disabled={running || !config.projectDir.trim()} onClick={() => void onPublish()}>
             <Send size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.release}
           </button>
+          {running && (
+            <button type="button" className="btn btn-danger" disabled={cancelling} onClick={() => void onCancel()}>
+              <OctagonX size={14} strokeWidth={1.7} /> {cancelling ? tpl.cancelling : tpl.cancel}
+            </button>
+          )}
+          {showGitHubButton && (
+            <button type="button" className="btn btn-ghost" onClick={() => void onOpenGitHub()}>
+              <ExternalLink size={14} strokeWidth={1.7} /> {tpl.viewOnGitHub}
+            </button>
+          )}
           <button type="button" className="btn btn-ghost" disabled={checking} onClick={() => void onCheck()}>
             <Terminal size={14} strokeWidth={1.7} /> {checking ? tpl.checking : tpl.checkEngine}
           </button>

@@ -1,4 +1,5 @@
 mod config_io;
+mod github;
 mod runner;
 mod theme;
 mod vault;
@@ -11,12 +12,16 @@ pub fn run() {
     builder
         // 文件对话框插件：仅用于系统文件/目录选择与确认框，不开放通用文件系统权限。
         .plugin(tauri_plugin_dialog::init())
+        // GitHub 发布页直达：权限在 capabilities 中收敛到 https://github.com/**。
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             vault::save_secret,
             vault::get_secret,
             vault::delete_secret,
+            github::verify_github_token,
             runner::check_engine,
             runner::run_release,
+            runner::cancel_release,
             config_io::read_project_config,
             config_io::write_project_config,
             theme::get_system_theme,

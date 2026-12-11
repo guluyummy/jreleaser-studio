@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -39,7 +41,32 @@ pub struct LogEvent {
 pub struct RunResult {
     pub success: bool,
     pub code: Option<i32>,
+    /// 用户经 `cancel_release` 中途取消时为 `true`（前端据此保持失败态并显示已取消文案）。
+    #[serde(default)]
+    pub cancelled: bool,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelResult {
+    pub cancelled: bool,
+}
+
+/// 当前正在运行的 JReleaser 子进程句柄（全局单例，支撑流水线中途取消）。
+///
+/// 并发模型：外层 `std::Mutex<Option<Arc<...>>>` 只作句柄槽；内层
+/// `Arc<std::sync::Mutex<Child>>` 让等待循环（try_wait）与 `cancel_release`
+/// （同步命令内 `start_kill`）共持同一子进程。选用同步 std Mutex 而非
+/// `tokio::sync::Mutex`：`try_wait`/`start_kill` 都是同步调用，临界区仅瞬间持有，
+/// 绝不跨 await 持锁——若用 async Mutex 包裹 Child 供等待，直接在锁作用域内
+/// `.await` 等待会跨 await 持锁、阻塞取消方拿锁；且 `Child` 的 `wait` 需要
+/// `&mut self` 并发独占，套 async Mutex 同样只能串行化等待。轮询 try_wait
+/// 解耦了“等待”与“杀进程”两条路径。
+static RUNNING_CHILD: Mutex<Option<Arc<Mutex<tokio::process::Child>>>> = Mutex::new(None);
+
+/// 本轮运行是否被 cancel_release 请求取消（cancel 在同步命令里置位，
+/// run_release 的 try_wait 轮询退出后读取并复位，据此回 cancelled=true）。
+static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// 需要识别的流水线阶段关键词（不区分大小写匹配）。
 const STAGE_KEYWORDS: &[&str] = &["checksum", "sign", "release", "package", "announce"];
@@ -208,6 +235,16 @@ pub async fn run_release(
         return Err(format!("项目目录不存在: {project_dir}"));
     }
 
+    // 已有发布在运行：直接拒绝，防止双开互抢同一子进程句柄。前端另以按钮禁用防连点。
+    {
+        let slot = RUNNING_CHILD
+            .lock()
+            .map_err(|_| "发布状态锁定失败，请重试".to_string())?;
+        if slot.is_some() {
+            return Err("已有发布在运行".to_string());
+        }
+    }
+
     let engine = resolve_engine(&app)?;
 
     // Token 只进入子进程环境变量，绝不写入日志、事件或错误消息。
@@ -227,12 +264,46 @@ pub async fn run_release(
     }
     apply_utf8_env(&mut cmd);
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("启动 JReleaser 失败: {e}"))?;
 
-    let stdout_pipe = child.stdout.take().expect("stdout 已配置为 piped");
-    let stderr_pipe = child.stderr.take().expect("stderr 已配置为 piped");
+    // spawn 后立即登记到全局槽，供 cancel_release 拿同一 Arc 句柄杀进程。
+    let shared_child = Arc::new(Mutex::new(child));
+    {
+        let mut slot = RUNNING_CHILD
+            .lock()
+            .map_err(|_| "发布状态锁定失败，请重试".to_string())?;
+        // 登记瞬间若已有句柄（理论上已被开头的 is_some 检查拦下），
+        // 撤销本次子进程，避免句柄被覆盖导致旧进程失控。
+        if slot.is_some() {
+            drop(slot);
+            let _ = shared_child.lock().map(|mut c| c.start_kill());
+            return Err("已有发布在运行".to_string());
+        }
+        *slot = Some(Arc::clone(&shared_child));
+    }
+
+    // 所有退出路径都要清槽：注册清理闭包并在每条返回路径上调用。
+    let clear_running = || {
+        if let Ok(mut slot) = RUNNING_CHILD.lock() {
+            *slot = None;
+        }
+    };
+
+    let (stdout_pipe, stderr_pipe) = {
+        let mut guard = match shared_child.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                clear_running();
+                return Err("发布状态锁定失败，请重试".to_string());
+            }
+        };
+        (
+            guard.stdout.take().expect("stdout 已配置为 piped"),
+            guard.stderr.take().expect("stderr 已配置为 piped"),
+        )
+    };
 
     let app_out = app.clone();
     let stdout_task = tokio::spawn(async move {
@@ -250,25 +321,83 @@ pub async fn run_release(
         }
     });
 
-    let status = match timeout(Duration::from_secs(3600), child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(e)) => {
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            return Err(format!("等待 JReleaser 进程失败: {e}"));
+    // 等待循环：轮询 try_wait（同步调用，内层锁仅瞬间持有、绝不跨 await）。
+    // cancel_release 另一任务可随时拿同一把锁调 start_kill()；进程被终止后
+    // 下一轮 try_wait 即返回退出码，再结合向上标记的 cancelled 标志判定。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3600);
+    let status = loop {
+        // try_wait 是同步调用、锁仅瞬间持有；结果先取到 owned 状态再判，
+        // 避免 MutexGuard 跨 await 驻留（Guard 非 Send 会使命令 Future 非 Send）。
+        let polled = match shared_child.lock() {
+            Ok(mut guard) => guard.try_wait(),
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.try_wait()
+            }
+        };
+        match polled {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if tokio::time::Instant::now() >= deadline {
+                    if let Ok(mut guard) = shared_child.lock() {
+                        let _ = guard.start_kill();
+                    }
+                    let _ = stdout_task.await;
+                    let _ = stderr_task.await;
+                    clear_running();
+                    return Err("JReleaser 执行超时（3600 秒）".to_string());
+                }
+            }
+            Err(e) => {
+                let _ = stdout_task.await;
+                let _ = stderr_task.await;
+                clear_running();
+                return Err(format!("等待 JReleaser 进程失败: {e}"));
+            }
         }
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            return Err("JReleaser 执行超时（3600 秒）".to_string());
-        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
     };
     let _ = stdout_task.await;
     let _ = stderr_task.await;
 
+    // 已退出：若句柄槽仍指向本次子进程则清空（cancel_release 本身不清槽，
+    // 由这里统一确定性清理，避免死句柄残留）。
+    clear_running();
+    let was_cancelled = CANCEL_REQUESTED.swap(false, Ordering::SeqCst);
+
     Ok(RunResult {
-        success: status.success(),
+        success: status.success() && !was_cancelled,
         code: status.code(),
+        cancelled: was_cancelled,
     })
+}
+
+/// 取消正在运行的发布（同步命令，幂等）。
+///
+/// 实现：锁全局槽取 Arc 后短暂持内层锁调用 tokio `Child::start_kill()`——
+/// 该方法是同步的（仅发终止信号，不等退出），故同步命令可直接调用；
+/// 真正的等待收尾由 `run_release` 的 try_wait 轮询完成。
+/// 无进程在运行时返回 `cancelled: false`（不报错）。
+/// Windows 局限：直接子进程为 `cmd /C jreleaser.bat` 时，杀 cmd 本体不保证
+/// 其孙进程 java 一并终止（无进程树清理），详见总结。
+#[tauri::command]
+pub fn cancel_release() -> Result<CancelResult, String> {
+    let shared = {
+        let slot = RUNNING_CHILD
+            .lock()
+            .map_err(|_| "发布状态锁定失败，请重试".to_string())?;
+        slot.clone()
+    };
+    let Some(shared) = shared else {
+        return Ok(CancelResult { cancelled: false });
+    };
+    let killed = {
+        let mut guard = shared
+            .lock()
+            .map_err(|_| "发布状态锁定失败，请重试".to_string())?;
+        CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+        // start_kill 为同步方法（仅发终止信号不等退出），同步命令可直接调用。
+        guard.start_kill().is_ok()
+    };
+    Ok(CancelResult { cancelled: killed })
 }

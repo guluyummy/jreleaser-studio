@@ -9,3 +9,6 @@ src-tauri/target/
 
 # 本地下载的内置 JReleaser 运行时（由 scripts/download-jreleaser.sh 生成）
 src-tauri/resources/jreleaser/
+
+# Vitro 设计过程渲染图（本地保留，不入仓）
+icons-source/vitro/renders/

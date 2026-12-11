@@ -1,0 +1,82 @@
+{
+  "features": [
+    "specular-location",
+    "refractivity"
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.13725,0.13725,0.16863,1.00000",
+          "srgb:0.03529,0.03529,0.05098,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": "system-dark"
+    },
+    {
+      "appearance": "tinted",
+      "value": "system-light"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Foreground",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.6
+      },
+      "specular": "outside",
+      "translucency": {
+        "enabled": true,
+        "value": 0.35
+      },
+      "layers": [
+        {
+          "name": "bird",
+          "image-name": "bird.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:1.000000,1.000000,1.000000,1.000000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.930000,0.930000,0.940000,1.000000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.000000,1.000000,1.000000,1.000000"
+              }
+            }
+          ]
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.65,
+        "depth": 0.25
+      },
+      "blur-material": 0.35
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
