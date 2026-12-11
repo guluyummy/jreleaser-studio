@@ -5,6 +5,7 @@ import { open as openDialog, ask } from '@tauri-apps/plugin-dialog'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { AlertTriangle, Box, Check, ChevronDown, ChevronRight, Clock, File, FolderOpen, KeyRound, Loader2, Play, Rocket, Send, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
+import { useSystemTheme } from './hooks/useSystemTheme'
 
 const pages = [
   { id: 'project', label: '项目配置', icon: Settings2, description: '从产物目录开始，逐步组织你的发布配置。' },
@@ -873,7 +874,7 @@ function PipelinePage() {
               <p className="log-empty">暂无日志。执行预演或发布后将在这里实时显示输出。</p>
             ) : (
               logs.map((entry, i) => (
-                <div className="log-line" key={`${entry.timestamp}-${i}`}>
+                <div className="log-line" data-stream={entry.stream} key={`${entry.timestamp}-${i}`}>
                   {entry.stage && <span className="stage-chip">{entry.stage}</span>}
                   <span className="log-stream">[{entry.stream}]</span> {entry.line}
                 </div>
@@ -888,6 +889,9 @@ function PipelinePage() {
 }
 
 export default function App() {
+  // 系统深色模式接口：invoke('get_system_theme') + 事件 + 媒体查询兜底，
+  // 副作用是给 <html> 写 data-theme 与 style.colorScheme（见 hooks/useSystemTheme）。
+  useSystemTheme()
   const [activeId, setActiveId] = useState<string>('project')
   const [config, setConfig] = useState<ProjectConfigState>({
     projectDir: '',
@@ -920,6 +924,7 @@ export default function App() {
     <SharedContext.Provider value={shared}>
       <div className="app-shell">
         <aside className="sidebar flex flex-col">
+          <div className="drag-region" data-tauri-drag-region />
           <div className="brand flex items-center gap-3">
             <span className="brand-icon"><Box size={21} strokeWidth={1.6} /></span>
             <div><div className="brand-name">JReleaser</div><div className="brand-subtitle">Studio</div></div>
@@ -929,27 +934,22 @@ export default function App() {
             {pages.map(({ id, label, icon: Icon }) => (
               <button key={id} type="button" onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
                 <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
-                {id === activeId && <span className="active-dot" />}
               </button>
             ))}
           </nav>
-          <div className="sidebar-footer mt-auto">
-            <div className="flex items-center gap-2"><span className="status-dot" />Tauri 桌面应用</div>
-            <div className="version">v0.1.0 <span>macOS / Windows</span></div>
-          </div>
+          <div className="sidebar-footer version mt-auto">v0.1.0 · macOS/Windows</div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
-          <header className="topbar flex items-center gap-2"><span>工作空间</span><ChevronRight size={13} /><span className="current-page">{page.label}</span></header>
-          <section key={page.id} className="page-content" aria-labelledby="page-title">
-            <div className="page-heading flex items-start justify-between gap-4">
-              <div><h1 id="page-title">{page.label}</h1><p>{page.description}</p></div>
-              {page.id === 'project' && <span className="shell-label">配置实时生成 YAML</span>}
-            </div>
-            {page.id === 'project' && <ProjectPage />}
-            {page.id === 'keys' && <KeysPage />}
-            {page.id === 'pipeline' && <PipelinePage />}
-          </section>
-          <footer className="workspace-footer mt-auto flex justify-between gap-3"><span>JReleaser Studio</span><span>发布工作空间</span></footer>
+          <div className="workspace-scroll">
+            <section key={page.id} className="page-content" aria-labelledby="page-title">
+              <div className="page-heading">
+                <h1 id="page-title">{page.label}</h1><p>{page.description}</p>
+              </div>
+              {page.id === 'project' && <ProjectPage />}
+              {page.id === 'keys' && <KeysPage />}
+              {page.id === 'pipeline' && <PipelinePage />}
+            </section>
+          </div>
         </main>
       </div>
     </SharedContext.Provider>

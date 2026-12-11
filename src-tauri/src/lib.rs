@@ -1,10 +1,14 @@
 mod config_io;
 mod runner;
+mod theme;
 mod vault;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // 系统主题监听：窗口未显式设置 theme（conf 不写 theme 字段）时跟随系统；
+    // 变化经 WindowEvent::ThemeChanged 转发为前端事件 system-theme-changed。
+    let builder = theme::register_theme_listener(tauri::Builder::default());
+    builder
         // 文件对话框插件：仅用于系统文件/目录选择与确认框，不开放通用文件系统权限。
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -15,6 +19,7 @@ pub fn run() {
             runner::run_release,
             config_io::read_project_config,
             config_io::write_project_config,
+            theme::get_system_theme,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run JReleaser Desktop");
