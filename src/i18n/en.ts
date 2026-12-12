@@ -6,7 +6,34 @@ import type { Dictionary } from './zh'
  * and stage ids stay untranslated. Node labels use the full English names.
  */
 export const en = {
+  history: {
+    choose: 'Select a local project first.', refresh: 'Refresh', loading: 'Loading…',
+    clean: 'Clean working tree', dirty: 'Uncommitted changes', detached: 'Detached HEAD',
+    files: 'Changed files', noFiles: 'No files changed in this commit.', close: 'Close',
+    rollback: 'Roll back to this version', cancel: 'Cancel', checking: 'Checking the working tree again…',
+    safe: 'Safe rollback (recommended)', safeHint: 'Create a new commit restoring the selected version and preserve existing history.',
+    hard: 'Hard reset (high risk)', hardHint: 'git reset --hard moves the current branch pointer. Later commits may become unreachable from this branch.',
+    local: 'Runs locally. Nothing will be pushed to the remote.',
+    warning: 'Uncommitted changes or untracked files found. Back them up or cancel and handle them first.',
+    backup: 'Back up uncommitted changes before rollback (git stash)',
+    next: 'Continue to reset…', confirm: 'Confirm hard reset', back: 'Back',
+    second: 'Check the branch and target commit again. This overwrites tracked files and has no one-click undo.',
+    working: 'Rolling back…', done: 'Local rollback complete. HEAD is now',
+    saved: 'Backup created. Keep this stash SHA for manual recovery.',
+    errors: {
+      not_repo: 'This project is not a Git repository.', git_missing: 'Install Git and try again.',
+      git_failed: 'Git failed. Check the repository and refresh.', invalid_commit: 'Invalid commit. Refresh the history.',
+      dirty: 'The working tree changed. Start again and confirm the backup.', stash_failed: 'Backup failed. Check your working tree before retrying.',
+      rollback_failed: 'Rollback failed. Check your local branch and files.', busy: 'Another operation is running. Try again later.',
+      detached: 'HEAD is detached. Switch to a local branch before rolling back.', changed: 'The branch or HEAD changed. Refresh and select the commit again.',
+      conflict: 'Resolve conflicts or finish pending Git operations first.', ignored_conflict: 'Move ignored files that the rollback could overwrite before retrying.',
+      identity: 'Configure your Git user name and email first.', empty: 'This repository has no commits yet.',
+    },
+  },
   nav: {
+    stateError: 'Could not load or save app settings. Check the config folder permissions and studio-state.json. Changes may not persist.',
+    history: 'Git History',
+    historyDescription: 'Explore local branches and commits, inspect file changes, or restore a version.',
     caption: 'Workspace',
     project: 'Project',
     projectDescription: 'Start from your artifacts folder and build up the release config step by step.',

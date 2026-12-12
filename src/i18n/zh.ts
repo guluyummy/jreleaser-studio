@@ -8,7 +8,34 @@
  * 通知、确认框、日志空态等）全部收口于此。英文版见 en.ts（satisfies Dictionary）。
  */
 export const zh = {
+  history: {
+    choose: '请先选择本地项目。', refresh: '刷新', loading: '正在读取…',
+    clean: '工作区干净', dirty: '有未提交的改动', detached: '分离的 HEAD',
+    files: '变更文件', noFiles: '这次提交没有文件变更。', close: '关闭',
+    rollback: '回退到此版本', cancel: '取消', checking: '正在重新检查工作区…',
+    safe: '安全回退（推荐）', safeHint: '创建一条新提交来恢复目标版本的内容，保留已有历史。',
+    hard: '彻底重置到此版本（高危）', hardHint: 'git reset --hard 会移动当前分支指针，后续提交可能无法再从该分支访问。',
+    local: '仅在本地执行，不会推送到远程。',
+    warning: '检测到未提交的改动或未跟踪文件。请先备份，或取消回退并自行处理。',
+    backup: '回退前自动备份当前未提交改动（git stash）',
+    next: '继续重置…', confirm: '确认彻底重置', back: '上一步',
+    second: '请再次核对分支与目标提交。重置将覆盖已跟踪文件，无法一键撤销。',
+    working: '正在回退…', done: '本地回退完成。当前 HEAD 为',
+    saved: '已创建备份，请保留以下 stash SHA 并按需手动恢复。',
+    errors: {
+      not_repo: '当前项目不是 Git 仓库。', git_missing: '未找到 Git，请安装后重试。',
+      git_failed: 'Git 操作失败，请检查仓库状态后刷新。', invalid_commit: '目标提交无效，请刷新历史。',
+      dirty: '工作区有新改动。请重新发起回退并确认备份。', stash_failed: '备份失败，请检查工作区后再试。',
+      rollback_failed: '回退失败，请检查本地分支和文件状态。', busy: '已有操作正在执行，请稍后重试。',
+      detached: 'HEAD 已分离，请先切换到本地分支再回退。', changed: '当前分支或 HEAD 已变化，请刷新后重新选择。',
+      conflict: '仓库存在冲突或未完成的操作，请处理后再试。', ignored_conflict: '回退可能覆盖被忽略的文件，请先移走这些文件。',
+      identity: '请先配置 Git 用户名和邮箱。', empty: '仓库中还没有提交。',
+    },
+  },
   nav: {
+    stateError: '无法读取或保存应用设置。请检查配置目录的权限和 studio-state.json，当前更改可能无法保留。',
+    history: '版本历史',
+    historyDescription: '查看本地 Git 分支与提交，检查文件变更或回退到指定版本。',
     caption: '工作空间',
     project: '项目配置',
     projectDescription: '从产物目录开始，逐步组织你的发布配置。',

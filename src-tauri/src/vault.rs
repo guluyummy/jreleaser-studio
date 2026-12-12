@@ -11,6 +11,14 @@ use keyring::Entry;
 const SERVICE: &str = "com.jreleaser.desktop";
 const USER_NAME: &str = "github_token";
 
+#[test]
+fn app_identifier_and_keychain_service_are_stable() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(config["identifier"], "com.jreleaser.desktop");
+    assert_eq!(SERVICE, "com.jreleaser.desktop");
+}
+
 fn entry() -> Result<Entry, String> {
     Entry::new(SERVICE, USER_NAME).map_err(|e| format!("无法访问系统钥匙串: {e}"))
 }

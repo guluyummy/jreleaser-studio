@@ -1,0 +1,44 @@
+.gh, .gh-dialog { color: var(--text); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.gh-bar, .gh-actions, .gh-row, .gh-node, .gh-title, .gh-meta, .gh-refs { display: flex; align-items: center; gap: 8px; }
+.gh-bar { margin-bottom: 10px; color: var(--text-2); flex-wrap: wrap; }
+.gh-bar strong { max-width: 50%; color: var(--text); }
+.gh-bar .btn { margin-left: auto; }
+.gh-ok { color: var(--success); }
+.gh-risk { color: var(--danger-text); }
+.gh-list { max-height: 55vh; overflow: auto; border-block: 1px solid var(--border); }
+.gh-row { height: 68px; min-width: min-content; padding-right: 6px; box-shadow: inset 0 -1px var(--border-2); }
+.gh-row[data-head='true'] { background: var(--sidebar); }
+.gh-row:hover, .gh-row[data-selected='true'] { background: var(--hover); }
+.gh-row .btn { flex: none; white-space: nowrap; font-size: 12px; padding-inline: 8px; }
+.gh-node { flex: 1; min-width: min-content; text-align: left; cursor: pointer; padding-left: 4px; }
+.gh-node:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.gh-node:disabled { cursor: wait; }
+.gh-node > svg { flex: none; max-width: none; }
+.gh-body { min-width: 218px; flex: 1; width: 0; }
+.gh-bar strong, .gh-title > span:first-child, .gh-meta span, .gh-refs span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gh-title { font-weight: 500; }
+.gh-title > span:first-child { flex: 1; }
+.gh-title b, .gh-refs span { font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+.gh-title b { background: var(--success-bg); color: var(--success); }
+.gh-refs { max-width: 45%; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.gh-refs span { flex: none; max-width: 100%; background: var(--hover-strong); }
+.gh-refs svg { display: inline; vertical-align: middle; margin-right: 3px; }
+.gh-meta { margin-top: 5px; font-size: 12px; color: var(--text-2); }
+.gh-meta time { white-space: nowrap; }
+.gh-files { margin-top: 16px; }
+.gh-files p { white-space: pre-wrap; margin-bottom: 8px; }
+.gh-files li { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.gh-files code { min-width: 3em; color: var(--text-2); }
+.gh-files li span, .gh-result code { user-select: text; }
+.gh-result { position: relative; padding: 10px 46px 10px 0; }
+.gh-result .btn { position: absolute; top: 6px; right: 0; }
+.gh-error { background: var(--danger-bg); color: var(--danger-text); padding: 10px 12px; border-radius: 6px; }
+.gh-dialog { width: min(460px, 92vw); max-height: 90vh; margin: auto; padding: 22px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: var(--modal-shadow); }
+.gh-dialog::backdrop { background: var(--overlay); }
+.gh-dialog h2 { font-size: 17px; font-weight: 600; }
+.gh-dialog > * + * { margin-top: 10px; }
+.gh-dialog fieldset { min-width: 0; border-block: 1px solid var(--border); padding-bottom: 14px; }
+.gh-dialog label { display: flex; align-items: baseline; gap: 8px; font-weight: 600; margin-top: 12px; cursor: pointer; }
+.gh-dialog input { flex: none; accent-color: var(--text); }
+.gh-dialog fieldset p { color: var(--text-2); margin: 4px 0 0 21px; }
+.gh-actions { margin-top: 20px; justify-content: flex-end; flex-wrap: wrap; }

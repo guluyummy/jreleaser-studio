@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "jreleaser-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "keyring",
  "serde",
@@ -1875,6 +1875,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
 ]
 

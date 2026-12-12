@@ -1,3 +1,5 @@
+import { studio, type RecentProject } from './utils/studioState'
+import { useSyncExternalStore } from 'react'
 import { blankConfig, configFromParsed, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
 import { mergeArtifacts, repoBlocked, repoReady, runWorkflow, stageBatch, type Action, type ArtifactRecord, type CheckRepoResult } from './utils/release'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -9,6 +11,8 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
+import { GitHistory } from './components/GitHistory'
+import { History } from 'lucide-react'
 import { SettingsModal } from './components/SettingsModal'
 import { SettingsProvider, useI18n, type Dictionary } from './i18n'
 
@@ -46,55 +50,6 @@ type SharedState = {
 }
 
 const SharedContext = createContext<SharedState | null>(null)
-
-/* ---------------- 最近项目（localStorage）与项目切换 ---------------- */
-
-const RECENT_PROJECTS_KEY = 'jreleaser-studio.recentProjects'
-const CURRENT_PROJECT_DIR_KEY = 'jreleaser-studio.currentProjectDir'
-
-type RecentProject = {
-  projectDir: string
-  name: string
-  owner: string
-  repo: string
-  lastOpenedAt: number
-}
-
-function loadRecentProjects(): RecentProject[] {
-  try {
-    const raw = localStorage.getItem(RECENT_PROJECTS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is RecentProject =>
-        typeof item === 'object' && item !== null && typeof (item as RecentProject).projectDir === 'string',
-    )
-  } catch {
-    return []
-  }
-}
-
-function saveRecentProjects(list: RecentProject[]) {
-  try {
-    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(list))
-  } catch { /* 存储不可用时静默降级 */ }
-}
-
-function loadCurrentProjectDir(): string {
-  try {
-    return localStorage.getItem(CURRENT_PROJECT_DIR_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-function saveCurrentProjectDir(dir: string) {
-  try {
-    if (dir) localStorage.setItem(CURRENT_PROJECT_DIR_KEY, dir)
-    else localStorage.removeItem(CURRENT_PROJECT_DIR_KEY)
-  } catch { /* 存储不可用时静默降级 */ }
-}
 
 /**
  * 把版本字符串的最后一个数字段 +1：`1.0.0`→`1.0.1`，`1.2`→`1.3`，
@@ -1376,6 +1331,7 @@ function AppShell() {
   const [activeId, setActiveId] = useState<string>('project')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [loader] = useState(createProjectLoader)
+  const reloadAfterRollback = useRef(false)
   const [session, setSession] = useState(0)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -1392,29 +1348,28 @@ function AppShell() {
   const stagingFailed = records.some(item => item.error || baseName(item.path).includes(' '))
   const pages = [
     { id: 'project', label: t.nav.project, icon: Settings2, description: t.nav.projectDescription },
+    { id: 'history', label: t.nav.history, icon: History, description: t.nav.historyDescription },
     { id: 'keys', label: t.nav.keys, icon: KeyRound, description: t.nav.keysDescription },
     { id: 'pipeline', label: t.nav.pipeline, icon: Rocket, description: t.nav.pipelineDescription },
   ] as const
   const page = pages.find((item) => item.id === activeId) ?? pages[0]
 
-  // 最近项目与当前目录（切换器状态）：localStorage 恢复，AppShell 持有以便左上角切换。
-  const [recentProjects, setRecentProjects] = useState<RecentProject[]>(() => loadRecentProjects())
+  const stateError = useSyncExternalStore(studio.subscribe, studio.failed)
+  const [recentProjects, setRecentProjects] = useState<RecentProject[]>(() => studio.snapshot().recentProjects)
   const [switcherNotice, setSwitcherNotice] = useState('')
   const switcherRef = useRef<HTMLDivElement>(null)
 
   /** 记住一个项目到列表头部（同目录去重），并把扫到的回填展示名同步进列表。 */
   const rememberProject = useCallback((dir: string, meta: { name: string; owner: string; repo: string }) => {
-    setRecentProjects((prev) => {
-      const rest = prev.filter((item) => item.projectDir !== dir)
-      const next = [{ projectDir: dir, name: meta.name, owner: meta.owner, repo: meta.repo, lastOpenedAt: Date.now() }, ...rest]
-      saveRecentProjects(next)
-      return next
-    })
-    saveCurrentProjectDir(dir)
+    const rest = studio.snapshot().recentProjects.filter(item => item.projectDir !== dir)
+    const next = [{ projectDir: dir, ...meta, lastOpenedAt: Date.now() }, ...rest]
+    studio.update({ recentProjects: next, activeProjectDir: dir })
+    setRecentProjects(next)
   }, [])
 
-  function switchToProject(dir: string) {
+  function switchToProject(dir: string, restoring = false) {
     if (busy) return
+    reloadAfterRollback.current = false
     void loader.load(dir,
       () => invoke('read_project_config', { projectDir: dir }),
       () => invoke('scan_project_info', { projectDir: dir }),
@@ -1442,15 +1397,15 @@ function AppShell() {
           : result.exists ? tp.configLoadedNotice : tp.noConfigNotice
         const scan = result.scanFailed ? tp.scanError : result.filled.length ? t.nav.scanNotice(result.filled.join(', ')) : ''
         setSwitcherNotice([notice, scan].filter(Boolean).join(' '))
-        rememberProject(dir, { ...result.config, name: result.config.name || baseName(dir) })
+        if (!restoring) rememberProject(dir, { name: result.config.name || baseName(dir), owner: result.config.owner, repo: result.config.repo })
         setLoading(false)
       },
     )
   }
 
   useEffect(() => {
-    const dir = loadCurrentProjectDir()
-    if (dir && !loader.current()) switchToProject(dir)
+    const dir = studio.snapshot().activeProjectDir
+    if (dir && !loader.current()) switchToProject(dir, true)
   }, [])
 
   function setConfigField(patch: Partial<ProjectConfigState>) {
@@ -1548,19 +1503,12 @@ function AppShell() {
   }
 
   function onRemoveRecentProject(projectDir: string) {
-    setRecentProjects((prev) => {
-      const removed = prev.find((item) => item.projectDir === projectDir)
-      const next = prev.filter((item) => item.projectDir !== projectDir)
-      saveRecentProjects(next)
-      if (removed) {
-        setSwitcherNotice(t.nav.projectRemovedNotice(removed.name || baseName(projectDir)))
-      }
-      return next
-    })
-    // 移除的若是当前项目：清当前目录记录（不改表单里的 projectDir，磁盘文件不动）
-    if (config.projectDir === projectDir) {
-      saveCurrentProjectDir('')
-    }
+    const { recentProjects: list, activeProjectDir } = studio.snapshot()
+    const removed = list.find(item => item.projectDir === projectDir)
+    const next = list.filter(item => item.projectDir !== projectDir)
+    studio.update({ recentProjects: next, activeProjectDir: activeProjectDir === projectDir ? '' : activeProjectDir })
+    setRecentProjects(next)
+    if (removed) setSwitcherNotice(t.nav.projectRemovedNotice(removed.name || baseName(projectDir)))
   }
 
   return (
@@ -1638,7 +1586,14 @@ function AppShell() {
           <div className="nav-caption">{t.nav.caption}</div>
           <nav aria-label={t.nav.caption} className="flex flex-col gap-1">
             {pages.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" disabled={busy} onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
+              <button key={id} type="button" disabled={busy} onClick={() => {
+                if (reloadAfterRollback.current && (id === 'project' || id === 'pipeline')) {
+                  // Preserve unsaved form edits. verifyDisk will reject stale writes.
+                  if (!isDirty) switchToProject(config.projectDir)
+                  reloadAfterRollback.current = false
+                }
+                setActiveId(id)
+              }} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
                 <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
               </button>
             ))}
@@ -1647,7 +1602,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.2.1 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.3.0 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
@@ -1657,8 +1612,13 @@ function AppShell() {
                 <h1 id="page-title">{page.label}</h1><p>{page.description}</p>
               </div>
               {switcherNotice && <p role="status" className="field-hint">{switcherNotice}</p>}
+              {stateError && <p role="alert" className="error-text">{t.nav.stateError}</p>}
               {loading && <p role="status">{t.project.readingConfig}</p>}
               {!loading && page.id === 'project' && <div inert={busy} className="contents"><ProjectPage /></div>}
+              {!loading && page.id === 'history' && (
+                <GitHistory projectDir={config.projectDir} busy={busy || pending > 0} setBusy={setBusy}
+                  onRolledBack={() => { reloadAfterRollback.current = true; setSwitcherNotice('') }} />
+              )}
               {page.id === 'keys' && <KeysPage />}
               {!loading && page.id === 'pipeline' && <PipelinePage />}
             </section>

@@ -6,7 +6,7 @@ import type { AppearancePreference } from '../hooks/useSystemTheme'
 /**
  * 极简设置弹窗（Notion 风）：遮罩点击 / Esc / 关闭按钮三种关闭路径。
  * 控件：语言 select（三态）、外观 select（三态）；
- * 切换即时写入 localStorage 并生效，无需重启。
+ * 切换即时生效并写入应用配置文件，无需重启。
  */
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t, localePreference, setLocalePreference, appearancePreference, setAppearancePreference } = useI18n()

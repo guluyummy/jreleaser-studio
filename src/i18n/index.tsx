@@ -16,33 +16,12 @@ export type Locale = 'zh' | 'en'
 /** 语言偏好三态：跟随系统 / 简体中文 / English，持久化的是该选择本身。 */
 export type LocalePreference = 'system' | Locale
 
-export const LOCALE_STORAGE_KEY = 'jreleaser-studio.locale'
-export const APPEARANCE_STORAGE_KEY = 'jreleaser-studio.appearance'
+import { studio } from '../utils/studioState'
 
 const DICTS: Record<Locale, Dictionary> = { zh, en }
 
 export function systemLocale(): Locale {
   return typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
-}
-
-function loadLocalePreference(): LocalePreference {
-  try {
-    const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY)
-    if (saved === 'system' || saved === 'zh' || saved === 'en') return saved
-  } catch {
-    /* 无 localStorage 时按系统语言兜底 */
-  }
-  return 'system'
-}
-
-function loadAppearancePreference(): AppearancePreference {
-  try {
-    const saved = window.localStorage.getItem(APPEARANCE_STORAGE_KEY)
-    if (saved === 'system' || saved === 'light' || saved === 'dark') return saved
-  } catch {
-    /* 无 localStorage 时跟随系统 */
-  }
-  return 'system'
 }
 
 export type SettingsContextValue = {
@@ -66,14 +45,14 @@ export function useI18n(): SettingsContextValue {
 }
 
 /**
- * 语言 + 外观统一设置层。语言偏好与外观偏好均以三态持久化到 localStorage，
+ * 语言 + 外观统一设置层。语言偏好与外观偏好均以三态持久化到 studio-state.json，
  * 切换即时生效；外观解析（手动覆盖 > 系统信号）由 useAppearance 负责，
  * 本组件仅持有偏好状态并下发 data-theme。
  */
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [localePreference, setLocalePreferenceState] = useState<LocalePreference>(() => loadLocalePreference())
+  const [localePreference, setLocalePreferenceState] = useState<LocalePreference>(() => studio.snapshot().language)
   const [appearancePreference, setAppearancePreferenceState] = useState<AppearancePreference>(() =>
-    loadAppearancePreference(),
+    studio.snapshot().theme,
   )
 
   const locale: Locale = localePreference === 'system' ? systemLocale() : localePreference
@@ -81,20 +60,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const setLocalePreference = useCallback((value: LocalePreference) => {
     setLocalePreferenceState(value)
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, value)
-    } catch {
-      /* 持久化失败不阻塞界面切换 */
-    }
+    studio.update({ language: value })
   }, [])
 
   const setAppearancePreference = useCallback((value: AppearancePreference) => {
     setAppearancePreferenceState(value)
-    try {
-      window.localStorage.setItem(APPEARANCE_STORAGE_KEY, value)
-    } catch {
-      /* 持久化失败不阻塞界面切换 */
-    }
+    studio.update({ theme: value })
   }, [])
 
   // html lang 同步生效语言，便于系统/阅览器正确处理；不改变 data-theme。

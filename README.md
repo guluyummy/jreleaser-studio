@@ -17,6 +17,8 @@
 细节上还为你准备了这些：
 
 - **多项目切换器**：左上角即可切换、添加、移除本地项目，自动记住上次打开的目录
+- **图形化 Git 版本历史**  在分叉树上查看分支、合并、HEAD 和标签，点击提交查看文件变更。默认安全回退会新增一条提交，保留原历史。高危硬重置需要二次确认。工作区有改动时，可勾选自动备份到 Git stash，包含未跟踪文件。回退仅在本地执行。
+- **覆盖更新保留配置**  从 v0.3.0 起，项目列表、上次打开的目录、语言和主题保存在系统应用配置目录的 `studio-state.json` 中。首次启动会自动迁移可读取的旧设置。正常覆盖安装时请保留该目录。
 - **版本号快捷递增**：版本框旁一键 `+0.0.1`
 - **一键填充默认元数据**：版权、许可证等常用字段自动补齐，减少手敲
 - **友好的校验提示**：刚打开不满屏红字，点保存或离开输入框后才提醒漏填
@@ -77,7 +79,7 @@ npm run tauri build -- --bundles dmg
                │ Tauri 命令
 ┌──────────────▼───────────────┐
 │  Rust 后端层                    │
-│  · 配置读写：只允许项目目录内   │
+│  · 项目配置位于项目目录内       │
 │    固定文件 jreleaser.yml       │
 │  · Token：存系统钥匙串，发布时  │
 │    经环境变量注入子进程          │
@@ -98,13 +100,18 @@ npm run tauri build -- --bundles dmg
 
 ```
 src/                        前端（React + TypeScript + Tailwind）
-  App.tsx                   三页 + 侧栏 + 项目切换器
+  App.tsx                   四页 + 侧栏 + 项目切换器
   i18n/                     自研双语词典（zh.ts / en.ts，按系统语言默认）
+  components/GitHistory.tsx 版本历史、文件摘要与回退确认
+  utils/gitGraph.ts         SVG 分叉图布局
+  utils/studioState.ts      设置迁移与顺序写入
   components/SettingsModal.tsx  设置弹窗
   utils/errorTranslator.ts  引擎报错的人话翻译
 src-tauri/src/              Rust 后端
   runner.rs                 引擎定位（开发/打包双兼容）、子进程与流水线日志
   config_io.rs              配置读写 + 项目信息扫描（.git / package.json / Cargo.toml）
+  git_history.rs            Git 提交图与文件摘要，回退逻辑见 git_history/rollback.rs
+  studio_state.rs           应用设置文件读写
   vault.rs                  系统钥匙串存取 Token
   github.rs                 Token 测活（_GET /user_）
   theme.rs                  跟随系统深浅色
@@ -126,7 +133,7 @@ icons-source/vitro/         Vitro 液态玻璃图标源工程（可复现）
 1. 在「密钥管理」粘贴 GitHub Token（需要 `repo` 权限），点「检测」确认有效——Token 只存本机钥匙串
 2. 在「项目配置」选择项目目录、填写元数据与 GitHub 仓库，点「保存配置」
 3. 拖入产物文件（安装包），在「发布流水线」先点「预演 (Dry-Run)」看日志，再正式发布
-4. 如需自动打双平台安装包，把代码推到带 `v` 前缀的标签（如 `v0.1.0`），GitHub Actions 会云端打包并创建草稿 Release
+4. 如需自动打双平台安装包，把代码推到带 `v` 前缀的标签（如 `v0.3.0`），GitHub Actions 会云端打包并创建草稿 Release
 
 > 小提示：产物文件名不要带空格（如 `JReleaser Studio_...dmg`），否则 GitHub 上传链接会被空格弄坏导致发布失败，请用 `JReleaser-Studio_...dmg` 这类无空格命名。
 

@@ -1,7 +1,9 @@
 mod config_io;
+mod git_history;
 mod github;
 mod repo_setup;
 mod runner;
+mod studio_state;
 mod theme;
 mod vault;
 
@@ -20,6 +22,9 @@ pub fn run() {
             vault::get_secret,
             vault::delete_secret,
             github::verify_github_token,
+            git_history::get_git_graph,
+            git_history::get_commit_files,
+            git_history::rollback_to_commit,
             repo_setup::ensure_github_repo_ready,
             repo_setup::check_github_repo_ready,
             repo_setup::stage_artifact_with_clean_name,
@@ -29,6 +34,8 @@ pub fn run() {
             config_io::read_project_config,
             config_io::write_project_config,
             config_io::scan_project_info,
+            studio_state::read_studio_state,
+            studio_state::write_studio_state,
             theme::get_system_theme,
         ])
         .run(tauri::generate_context!())
