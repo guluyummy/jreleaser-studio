@@ -1,3 +1,5 @@
+import { blankConfig, configFromParsed, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
+import { mergeArtifacts, repoBlocked, repoReady, runWorkflow, stageBatch, type Action, type ArtifactRecord, type CheckRepoResult } from './utils/release'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -23,28 +25,24 @@ function errMsg(e: unknown): string {
 
 /* ---------------- 共享状态（App 层）：各页共用同一 projectDir 与运行状态 ---------------- */
 
-type ProjectConfigState = {
-  projectDir: string
-  name: string
-  version: string
-  description: string
-  owner: string
-  repo: string
-  artifacts: string[]
-  /** 以下为引擎校验必填的项目元数据（可选填，留空不写入；不填则预演/发布会被引擎校验拦下） */
-  javaGroupId: string
-  copyright: string
-  authors: string
-  license: string
-  homepage: string
-  documentation: string
-}
-
 type SharedState = {
   config: ProjectConfigState
   setConfigField: (patch: Partial<ProjectConfigState>) => void
   configExists: boolean
-  setConfigExists: (value: boolean) => void
+  switchToProject: (dir: string) => void
+  isDirty: boolean
+  verifyDisk: () => Promise<void>
+  saveConfig: (fromPipeline: boolean) => Promise<string | null>
+  busy: boolean
+  setBusy: (busy: boolean) => void
+  records: ArtifactRecord[]
+  addArtifacts: (files: string[]) => Promise<void>
+  staging: boolean
+  stagingFailed: boolean
+  isPublic: boolean
+  setPublic: (value: boolean) => void
+  draft: string | null
+  setDraft: (value: string | null) => void
 }
 
 const SharedContext = createContext<SharedState | null>(null)
@@ -98,62 +96,6 @@ function saveCurrentProjectDir(dir: string) {
   } catch { /* 存储不可用时静默降级 */ }
 }
 
-/** 后端 scan_project_info 返回结构（字段均可空）。 */
-type ScanProjectInfo = {
-  owner: string | null
-  repo: string | null
-  name: string | null
-  version: string | null
-}
-
-/** 后端 stage_artifact_with_clean_name 返回结构。 */
-type StagedArtifact = {
-  originalPath: string
-  stagedPath: string
-  cleanedFileName: string
-  wasRenamed: boolean
-}
-
-/**
- * 产物文件名空格清洗：仅 basename 含空格时调后端命令复制到暂存目录，
- * 返回替换后的路径列表与实际改名的记录；无空格原样返回不复制；
- * 后端调用失败时静默保留原路径（由调用方按现有失败提示兜底）。
- */
-async function stageArtifacts(projectDir: string, files: string[]): Promise<{ paths: string[]; staged: StagedArtifact[] }> {
-  const staged: StagedArtifact[] = []
-  const paths: string[] = []
-  for (const file of files) {
-    if (!baseName(file).includes(' ')) {
-      paths.push(file)
-      continue
-    }
-    try {
-      const result = await invoke<StagedArtifact>('stage_artifact_with_clean_name', {
-        projectDir,
-        sourcePath: file,
-      })
-      if (result.wasRenamed) {
-        staged.push(result)
-        paths.push(result.stagedPath)
-      } else {
-        paths.push(file)
-      }
-    } catch {
-      paths.push(file)
-    }
-  }
-  return { paths, staged }
-}
-
-/** 合并暂存记录：只保留仍在产物列表中的暂存路径，并追加本次新改名的（按路径去重）。 */
-function mergeStagedArtifacts(prev: StagedArtifact[], next: StagedArtifact[], mergedPaths: string[]): StagedArtifact[] {
-  const kept = prev.filter((s) => mergedPaths.includes(s.stagedPath))
-  for (const item of next) {
-    if (!kept.some((k) => k.stagedPath === item.stagedPath)) kept.push(item)
-  }
-  return kept
-}
-
 /**
  * 把版本字符串的最后一个数字段 +1：`1.0.0`→`1.0.1`，`1.2`→`1.3`，
  * `1.0.0-SNAPSHOT`→`1.0.1-SNAPSHOT`（后缀原样保留），`v1`→`v2`；
@@ -181,12 +123,7 @@ function useShared(): SharedState {
   return ctx
 }
 
-/** 分发分发 key：与 YAML 中 distributions.<key> 一致，固定为 app（与官方 init 模板默认一致）。 */
 const DISTRIBUTION_KEY = 'app'
-
-function toPosix(path: string): string {
-  return path.replace(/\\/g, '/')
-}
 
 function baseName(path: string): string {
   const parts = toPosix(path).split('/').filter(Boolean)
@@ -264,87 +201,6 @@ function buildConfigObject(config: ProjectConfigState): Record<string, unknown> 
 
 function dumpYaml(config: ProjectConfigState): string {
   return yamlDump(buildConfigObject(config), { lineWidth: 120, noRefs: true })
-}
-
-/** 从已解析的 YAML 对象回填表单状态；未知/缺失字段保持原样（仅覆盖能识别的字段）。 */
-function configFromParsed(parsed: unknown, projectDir: string): Partial<ProjectConfigState> {
-  const patch: Partial<ProjectConfigState> = {}
-  if (!parsed || typeof parsed !== 'object') return patch
-  const root = parsed as Record<string, unknown>
-
-  const project = (root.project ?? {}) as Record<string, unknown>
-  if (typeof project.name === 'string') patch.name = project.name
-  if (typeof project.version === 'string') patch.version = project.version.replace(/-SNAPSHOT$/i, '')
-  if (typeof project.description === 'string') patch.description = project.description
-  if (typeof project.copyright === 'string') patch.copyright = project.copyright
-  if (typeof project.license === 'string') patch.license = project.license
-  if (Array.isArray(project.authors)) {
-    patch.authors = project.authors.filter((a): a is string => typeof a === 'string').join(', ')
-  }
-  const linksRaw = (project.links ?? {}) as Record<string, unknown>
-  if (typeof linksRaw.homepage === 'string') patch.homepage = linksRaw.homepage
-  if (typeof linksRaw.documentation === 'string') patch.documentation = linksRaw.documentation
-  const languagesRaw = (project.languages ?? {}) as Record<string, unknown>
-  const javaRaw = (languagesRaw.java ?? {}) as Record<string, unknown>
-  if (typeof javaRaw.groupId === 'string') patch.javaGroupId = javaRaw.groupId
-
-  const release = (root.release ?? {}) as Record<string, unknown>
-  const github = (release.github ?? {}) as Record<string, unknown>
-  if (typeof github.owner === 'string') patch.owner = github.owner
-  if (typeof github.name === 'string') patch.repo = github.name
-  else if (typeof github.repo === 'string') patch.repo = github.repo
-
-  const distributions = (root.distributions ?? {}) as Record<string, unknown>
-  const dist = ((distributions[DISTRIBUTION_KEY] ?? distributions.app ?? Object.values(distributions)[0]) ?? {}) as Record<string, unknown>
-  const rawArtifacts = Array.isArray(dist.artifacts) ? dist.artifacts : []
-  const absArtifacts: string[] = []
-  for (const item of rawArtifacts) {
-    if (typeof item === 'string' && item) {
-      absArtifacts.push(projectDir ? `${toPosix(projectDir).replace(/\/+$/, '')}/${toPosix(item).replace(/^\.?\//, '')}` : item)
-    } else if (item && typeof item === 'object') {
-      const p = (item as Record<string, unknown>).path
-      if (typeof p === 'string' && p) {
-        const isAbsolute = p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
-        absArtifacts.push(isAbsolute ? p : projectDir ? `${toPosix(projectDir).replace(/\/+$/, '')}/${toPosix(p).replace(/^\.?\//, '')}` : p)
-      }
-    }
-  }
-  if (absArtifacts.length) patch.artifacts = absArtifacts
-  return patch
-}
-
-/**
- * 读取并解析项目目录下已有 `jreleaser.yml`，返回表单补丁与提示。
- * 供 ProjectPage 的 onPickDir 与 AppShell 的项目切换器共用（切换器在左上角，
- * 需要同样的「切换目录即回填」行为）；解析/读取失败只给提示，不改当前表单。
- */
-async function loadExistingConfigShared(
-  dir: string,
-  texts: { noConfig: string; loaded: string; parseFailed: string; readFailed: string },
-): Promise<{
-  configExists: boolean
-  patch: Partial<ProjectConfigState> | null
-  notice: string
-}> {
-  try {
-    const content = await invoke<string | null>('read_project_config', { projectDir: dir })
-    if (content == null) {
-      return { configExists: false, patch: null, notice: texts.noConfig }
-    }
-    try {
-      const parsed = yamlLoad(content) as unknown
-      const patch = configFromParsed(parsed, dir)
-      return {
-        configExists: true,
-        patch: Object.keys(patch).length ? patch : null,
-        notice: texts.loaded,
-      }
-    } catch (e) {
-      return { configExists: true, patch: null, notice: texts.parseFailed + errMsg(e) }
-    }
-  } catch (e) {
-    return { configExists: false, patch: null, notice: texts.readFailed + errMsg(e) }
-  }
 }
 
 /* ---------------- 密钥管理页（保持第 2 步行为） ---------------- */
@@ -533,28 +389,33 @@ function KeysPage() {
 
 /* ---------------- 项目配置页 ---------------- */
 
+function validateConfig(config: ProjectConfigState, tp: Dictionary['project']) {
+  const validation: string[] = []
+  if (!config.projectDir.trim()) validation.push(tp.validation.projectDir)
+  if (!config.name.trim()) validation.push(tp.validation.name)
+  if (!config.version.trim()) validation.push(tp.validation.version)
+  if (!config.owner.trim()) validation.push(tp.validation.owner)
+  if (!config.repo.trim()) validation.push(tp.validation.repo)
+  if (config.artifacts.length === 0) validation.push(tp.validation.artifacts)
+  return validation
+}
+
 function ProjectPage() {
   const { t } = useI18n()
   const tp = t.project
-  const { config, setConfigField, configExists, setConfigExists } = useShared()
-  const [view, setView] = useState<'form' | 'yaml'>('form')
-  const [yamlDraft, setYamlDraft] = useState('')
+  const { config, setConfigField, configExists, switchToProject, isDirty, saveConfig, busy: saving, setBusy,
+    records, addArtifacts, staging, draft, setDraft } = useShared()
+  const [view, setView] = useState<'form' | 'yaml'>(draft === null ? 'form' : 'yaml')
   const [yamlError, setYamlError] = useState('')
   const [notice, setNotice] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [loadingConfig, setLoadingConfig] = useState(false)
   // 红字提示时机（仅呈现层，不改校验与保存逻辑）：未交互过的字段不显示红字，字段失焦后为空才显示该字段红字。
   const [touchedKeys, setTouchedKeys] = useState<Partial<Record<keyof ProjectConfigState, boolean>>>({})
   const [hasInteracted, setHasInteracted] = useState(false)
   const [saveAttempted, setSaveAttempted] = useState(false)
   const [metaNotice, setMetaNotice] = useState('')
   const [dragOver, setDragOver] = useState(false)
-  // 含空格文件名经后端暂存改名后的记录：列表行下小字提示用（按暂存路径匹配）。
-  const [stagedArtifacts, setStagedArtifacts] = useState<StagedArtifact[]>([])
-  // 拖拽事件是整窗事件且只注册一次：用 ref 镜像最新 projectDir/artifacts/词典，
-  // 处理函数读 ref 而非闭包旧值，避免 stale closure，也不必随 config 变化反复注销重注册。
-  const dragContextRef = useRef({ projectDir: config.projectDir, artifacts: config.artifacts, tp, stagedArtifacts })
-  dragContextRef.current = { projectDir: config.projectDir, artifacts: config.artifacts, tp, stagedArtifacts }
+  const dragContextRef = useRef({ config, tp, addArtifacts, saving, view })
+  dragContextRef.current = { config, tp, addArtifacts, saving, view }
 
   function markTouched(key: keyof ProjectConfigState) {
     setTouchedKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
@@ -582,13 +443,7 @@ function ProjectPage() {
     [config.artifacts, config.projectDir],
   )
 
-  const validation: string[] = []
-  if (!config.projectDir.trim()) validation.push(tp.validation.projectDir)
-  if (!config.name.trim()) validation.push(tp.validation.name)
-  if (!config.version.trim()) validation.push(tp.validation.version)
-  if (!config.owner.trim()) validation.push(tp.validation.owner)
-  if (!config.repo.trim()) validation.push(tp.validation.repo)
-  if (config.artifacts.length === 0) validation.push(tp.validation.artifacts)
+  const validation = validateConfig(config, tp)
 
   const META_FIELD_LABELS: Partial<Record<keyof ProjectConfigState, string>> = {
     javaGroupId: tp.metaLabels.javaGroupId,
@@ -600,33 +455,15 @@ function ProjectPage() {
   }
   const missingMeta = ENGINE_REQUIRED_META.filter(({ key }) => !String(config[key]).trim()).map((m) => META_FIELD_LABELS[m.key] ?? m.label)
   const showValidationSummary = hasInteracted || saveAttempted
-  const canSave = validation.length === 0 && !saving
-
-  async function loadExistingConfig(dir: string) {
-    setLoadingConfig(true)
-    try {
-      const loaded = await loadExistingConfigShared(dir, {
-        noConfig: tp.noConfigNotice,
-        loaded: tp.configLoadedNotice,
-        parseFailed: tp.configParseFailedNotice(''),
-        readFailed: tp.configReadFailedNotice(''),
-      })
-      setConfigExists(loaded.configExists)
-      setNotice(loaded.notice)
-      if (loaded.patch) setConfigField(loaded.patch)
-    } finally {
-      setLoadingConfig(false)
-    }
-  }
+  const canSave = validation.length === 0 && !saving && !staging && isDirty && draft === null
+  const yamlDraft = draft ?? generatedYaml
 
   async function onPickDir() {
     markTouched('projectDir')
     try {
       const selected = await openDialog({ directory: true, multiple: false, title: tp.folderLabel })
       if (typeof selected !== 'string' || !selected) return
-      setConfigField({ projectDir: selected })
-      setNotice('')
-      await loadExistingConfig(selected)
+      switchToProject(selected)
     } catch (e) {
       setNotice(tp.chooseFolderFailedNotice(errMsg(e)))
     }
@@ -648,24 +485,8 @@ function ProjectPage() {
       if (!selected) return
       const files = (Array.isArray(selected) ? selected : [selected]).filter((p): p is string => typeof p === 'string' && Boolean(p))
       if (!files.length) return
-      const { paths, staged } = await stageArtifacts(config.projectDir, files)
-      const merged = [...config.artifacts]
-      for (const f of paths) {
-        if (!merged.includes(f)) merged.push(f)
-      }
-      setConfigField({ artifacts: merged })
-      setStagedArtifacts((prev) => mergeStagedArtifacts(prev, staged, merged))
-      const firstStaged = staged[0]
-      const outside = paths.filter((f) => !relativeOrNull(config.projectDir, f))
-      if (firstStaged) {
-        setNotice(tp.artifactStagedNotice(baseName(firstStaged.originalPath), baseName(firstStaged.stagedPath)))
-      } else {
-        setNotice(
-          outside.length
-            ? tp.artifactsAddedOutsideNotice(outside.length)
-            : tp.artifactsAddedNotice,
-        )
-      }
+      setNotice('')
+      await addArtifacts(files)
     } catch (e) {
       setNotice(tp.artifactsAddFailedNotice(errMsg(e)))
     }
@@ -681,7 +502,8 @@ function ProjectPage() {
     getCurrentWebview()
       .onDragDropEvent((event) => {
         const payload = event.payload
-        const { projectDir, artifacts, tp: texts } = dragContextRef.current
+        const { config: { projectDir }, tp: texts, addArtifacts, saving, view } = dragContextRef.current
+        if (cancelled || saving || view !== 'form') return
         if (payload.type === 'enter') {
           if (payload.paths.some(isArtifactPath)) setDragOver(true)
           return
@@ -699,42 +521,10 @@ function ProjectPage() {
           setNotice(texts.dragNeedFolder)
           return
         }
-        const freshIn: string[] = []
-        for (const file of accepted) {
-          if (!artifacts.includes(file) && !freshIn.includes(file)) freshIn.push(file)
-        }
-        if (freshIn.length === 0) {
-          if (ignored > 0) setNotice(texts.dragIgnoredFiles(ignored))
-          else setNotice(texts.artifactsAddedNotice)
-          return
-        }
+        setNotice(ignored ? texts.dragIgnoredFiles(ignored) : '')
+        if (!accepted.length) return
         markTouched('artifacts')
-        noteInteraction()
-        void (async () => {
-          const latest = dragContextRef.current
-          const { paths, staged } = await stageArtifacts(latest.projectDir, freshIn)
-          const fresh: string[] = []
-          for (const file of paths) {
-            if (!latest.artifacts.includes(file) && !fresh.includes(file)) fresh.push(file)
-          }
-          const mergedArtifacts = [...latest.artifacts, ...fresh]
-          setConfigField({ artifacts: mergedArtifacts })
-          setStagedArtifacts((prev) => mergeStagedArtifacts(prev, staged, mergedArtifacts))
-          dragContextRef.current = { ...latest, artifacts: mergedArtifacts }
-          const firstStaged = staged[0]
-          const outside = fresh.filter((f) => !relativeOrNull(latest.projectDir, f))
-          if (firstStaged) {
-            setNotice(texts.artifactStagedNotice(baseName(firstStaged.originalPath), baseName(firstStaged.stagedPath)))
-          } else if (outside.length > 0 && ignored > 0) {
-            setNotice(`${texts.artifactsAddedOutsideNotice(outside.length)} ${texts.dragIgnoredFiles(ignored)}`)
-          } else if (outside.length > 0) {
-            setNotice(texts.artifactsAddedOutsideNotice(outside.length))
-          } else if (ignored > 0) {
-            setNotice(texts.artifactsAddedAndIgnoredNotice(ignored))
-          } else {
-            setNotice(texts.artifactsAddedNotice)
-          }
-        })()
+        void addArtifacts(accepted)
       })
       .then((u) => {
         if (cancelled) u()
@@ -742,14 +532,12 @@ function ProjectPage() {
       })
       .catch(() => { /* 非桌面预览环境忽略拖拽监听 */ })
     return () => { cancelled = true; unlisten?.() }
-    // 只注册一次；markTouched/noteInteraction/setConfigField 均为 App 层稳定回调，读值走 ref。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   function removeArtifact(abs: string) {
     noteInteraction()
     setConfigField({ artifacts: config.artifacts.filter((a) => a !== abs) })
-    setStagedArtifacts((prev) => prev.filter((s) => s.stagedPath !== abs))
   }
 
   function fillDefaultMeta() {
@@ -771,7 +559,6 @@ function ProjectPage() {
   }
 
   function switchToYaml() {
-    setYamlDraft(generatedYaml)
     setYamlError('')
     setView('yaml')
   }
@@ -779,13 +566,14 @@ function ProjectPage() {
   function applyYaml() {
     try {
       const parsed = yamlLoad(yamlDraft) as unknown
-      if (!parsed || typeof parsed !== 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         setYamlError(tp.yamlNotConfigError)
         return
       }
-      const patch = configFromParsed(parsed, config.projectDir)
+      const patch = { ...blankConfig(config.projectDir), ...configFromParsed(parsed, config.projectDir) }
       setConfigField(patch)
       setYamlError('')
+      setDraft(null)
       setNotice(tp.yamlAppliedNotice)
       setView('form')
     } catch (e) {
@@ -798,27 +586,14 @@ function ProjectPage() {
       setNotice(tp.cannotSave(validation.join(tp.joinValidation)))
       return
     }
-    setSaving(true)
+    setBusy(true)
     setNotice('')
     try {
-      const target = `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml`
-      if (configExists) {
-        const confirmed = await ask(tp.overwriteMessage(target), { title: tp.overwriteTitle, kind: 'warning' })
-        if (!confirmed) {
-          setNotice(tp.overwriteCancelledNotice)
-          return
-        }
-      }
-      const written = await invoke<string>('write_project_config', {
-        projectDir: config.projectDir,
-        content: generatedYaml,
-      })
-      setConfigExists(true)
-      setNotice(tp.savedNotice(written))
+      setNotice((await saveConfig(false)) ?? tp.overwriteCancelledNotice)
     } catch (e) {
       setNotice(tp.saveFailedNotice(errMsg(e)))
     } finally {
-      setSaving(false)
+      setBusy(false)
     }
   }
 
@@ -833,7 +608,7 @@ function ProjectPage() {
           <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} onClick={() => setView('form')}>
             {tp.formTab}
           </button>
-          <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} onClick={switchToYaml}>
+          <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} disabled={staging} onClick={switchToYaml}>
           {tp.yamlTab}
           </button>
         </div>
@@ -844,8 +619,8 @@ function ProjectPage() {
           <div className="field">
             <label>{tp.folderLabel}</label>
             <div className="row-actions">
-              <button type="button" className="btn btn-primary" onClick={() => void onPickDir()} disabled={loadingConfig}>
-                <FolderOpen size={14} strokeWidth={1.7} /> {loadingConfig ? tp.readingConfig : tp.chooseFolder}
+              <button type="button" className="btn btn-primary" onClick={() => void onPickDir()} disabled={saving}>
+                <FolderOpen size={14} strokeWidth={1.7} /> {tp.chooseFolder}
               </button>
               <input
                 className="token-input path-input"
@@ -954,6 +729,7 @@ function ProjectPage() {
               {!config.projectDir && <span className="field-hint">{tp.artifactsNeedFolder}</span>}
               <span className="field-hint">{tp.dragHint}</span>
             </div>
+            {staging && <p role="status">{tp.staging}</p>}
             {config.artifacts.length === 0 ? (
               showFieldWarn('artifacts') ? (
                 <p className="field-hint field-hint-warn">{tp.artifactsEmptyWarn}</p>
@@ -962,7 +738,8 @@ function ProjectPage() {
               <ul className="artifact-list">
                 {config.artifacts.map((abs) => {
                   const rel = relativeOrNull(config.projectDir, abs)
-                  const stagedRecord = stagedArtifacts.find((s) => s.stagedPath === abs)
+                  const record = records.find(item => item.path === abs)
+                  const failed = record?.error || baseName(abs).includes(' ')
                   return (
                     <li key={abs} className="artifact-row">
                       <File size={14} strokeWidth={1.7} />
@@ -970,9 +747,11 @@ function ProjectPage() {
                         <span className="artifact-name">{baseName(abs)}</span>
                         <span className="artifact-path">{rel ? tp.artifactInFolder(rel) : tp.artifactOutside(abs)}</span>
                         {!rel && <span className="artifact-warn"><AlertTriangle size={12} /> {tp.artifactOutsideWarn}</span>}
-                        {stagedRecord && <span className="artifact-staged-note">{tp.artifactStagedNote}</span>}
+                        {record && record.source !== abs && <span className="artifact-staged-note break-all">{tp.artifactStagedNote} · {record.source} → {abs}</span>}
+                        {failed && <span role="alert" className="artifact-warn">{record?.error ? tp.stageErrors[record.error] : tp.needsStaging}</span>}
                       </div>
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeArtifact(abs)} aria-label={tp.removeArtifactLabel(baseName(abs))}>
+                      {failed && <button type="button" className="btn btn-ghost btn-sm" disabled={staging} onClick={() => void addArtifacts([abs])}>{tp.retry}</button>}
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={staging} onClick={() => removeArtifact(abs)} aria-label={tp.removeArtifactLabel(baseName(abs))}>
                         <Trash2 size={13} strokeWidth={1.7} /> {tp.removeArtifact}
                       </button>
                     </li>
@@ -993,10 +772,11 @@ function ProjectPage() {
             <button type="button" className="btn btn-primary" disabled={!canSave} onClick={() => void onSave()}>
               {saving ? tp.saving : tp.save}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={switchToYaml}>{tp.viewYaml}</button>
+            <button type="button" className="btn btn-ghost" disabled={staging} onClick={switchToYaml}>{tp.viewYaml}</button>
             <span className="field-hint">{tp.targetFile(config.projectDir ? `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml` : null)}</span>
           </div>
-          {notice && <p className="status-line" role="status" aria-live="polite"><span className="status-dot status-dot-ok" />{notice}</p>}
+          {draft !== null && <p className="field-hint field-hint-warn">{tp.applyFirst}</p>}
+          {notice && <p className="status-line" role="status" aria-live="polite">{notice}</p>}
         </div>
       ) : (
         <div className="panel">
@@ -1005,14 +785,14 @@ function ProjectPage() {
           <textarea
             className="yaml-editor"
             value={yamlDraft}
-            onChange={(e) => setYamlDraft(e.target.value)}
+            onChange={(e) => setDraft(e.target.value === generatedYaml ? null : e.target.value)}
             aria-label={tp.yamlAriaLabel}
             spellCheck={false}
           />
           {yamlError && <p className="error-text" role="alert">{yamlError}</p>}
           <div className="form-actions save-row">
             <button type="button" className="btn btn-primary" onClick={applyYaml}>{tp.yamlApply}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => { setYamlDraft(generatedYaml); setYamlError('') }}>{tp.yamlRegenerate}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => { setDraft(null); setYamlError('') }}>{tp.yamlRegenerate}</button>
             <button type="button" className="btn btn-ghost" onClick={() => setView('form')}>{tp.yamlBack}</button>
           </div>
           <p className="hint">{tp.yamlLiveHint}</p>
@@ -1032,17 +812,6 @@ type NodeState = 'waiting' | 'running' | 'done' | 'failed'
 type RunOutcome = { success: boolean; code: number | null; cancelled?: boolean } | null
 
 type RunReleaseResult = { success: boolean; code: number | null; cancelled?: boolean }
-
-/** 后端 check_github_repo_ready 返回结构（远端字段可为 null 表示未知）。 */
-type CheckRepoResult = {
-  status: string
-  hasGit: boolean
-  hasOrigin: boolean
-  repoExists: boolean | null
-  remoteHasMain: boolean | null
-  ready: boolean
-  httpCode?: number | null
-}
 
 /** 后端 ensure_github_repo_ready 返回结构。 */
 type EnsureRepoResult = {
@@ -1104,6 +873,10 @@ function ensureStatusText(result: { status: string; httpCode?: number | null }, 
       return env.statusNetwork
     case 'http':
       return env.statusHttp(String(result.httpCode ?? ''))
+    case 'origin_mismatch':
+      return env.originMismatch
+    case 'branch_missing':
+      return env.branchMissing
     case 'git_failed':
       return env.statusGitFailed
     default:
@@ -1118,14 +891,14 @@ function repoMissingItems(state: CheckRepoResult | null, env: Dictionary['pipeli
   if (!state.hasGit) missing.push(env.missingGit)
   if (!state.hasOrigin) missing.push(env.missingOrigin)
   if (state.repoExists === false) missing.push(env.missingRepo)
-  if (state.remoteHasMain === false) missing.push(env.missingMain)
+  if (state.empty === true) missing.push(env.emptyRepo)
   return missing
 }
 
 function PipelinePage() {
   const { t, locale } = useI18n()
   const tpl = t.pipeline
-  const { config } = useShared()
+  const { config, configExists, isDirty, saveConfig, verifyDisk, busy, setBusy, staging, stagingFailed, isPublic, setPublic, draft } = useShared()
   const [checking, setChecking] = useState(false)
   const [version, setVersion] = useState('')
   const [error, setError] = useState('')
@@ -1137,7 +910,7 @@ function PipelinePage() {
   const [logOpen, setLogOpen] = useState(false)
   const [dismissedDiagIds, setDismissedDiagIds] = useState<Set<string>>(new Set())
   const logBoxRef = useRef<HTMLDivElement>(null)
-  // v0.2.0 环境状态区：只读检测结果、防抖重测、ensure 四步进度与结果提示。
+  // 环境状态区：只读检测结果、防抖重测、ensure 四步进度与结果提示。
   const [envState, setEnvState] = useState<CheckRepoResult | null>(null)
   const [envChecking, setEnvChecking] = useState(false)
   const [ensuring, setEnsuring] = useState(false)
@@ -1189,38 +962,29 @@ function PipelinePage() {
 
   // 环境状态防抖自检：projectDir/owner/repo 变化后 500ms 触发一次只读检测；
   // 用请求序号丢弃过期响应，避免快速改名时旧结果覆盖新结果。
-  const refreshEnv = useCallback(async () => {
-    const requestId = (envRequestRef.current += 1)
-    if (!config.projectDir.trim()) {
-      setEnvState(null)
-      setEnvChecking(false)
-      return
-    }
+  const refreshEnv = useCallback(async (): Promise<CheckRepoResult> => {
+    const requestId = ++envRequestRef.current
     setEnvChecking(true)
     try {
       const result = await invoke<CheckRepoResult>('check_github_repo_ready', {
-        projectDir: config.projectDir,
-        owner: config.owner,
-        repo: config.repo,
+        projectDir: config.projectDir, owner: config.owner.trim(), repo: config.repo.trim(),
       })
       if (envRequestRef.current === requestId) setEnvState(result)
-    } catch {
-      // 只读检测不报错：异常时保持上一结果，清检测中状态（顶部仍可点一键准备重试）。
+      return result
+    } catch (error) {
+      if (envRequestRef.current === requestId) setEnvState(null)
+      throw error
+    } finally {
       if (envRequestRef.current === requestId) setEnvChecking(false)
-      return
     }
-    if (envRequestRef.current === requestId) setEnvChecking(false)
   }, [config.projectDir, config.owner, config.repo])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void refreshEnv() }, 500)
+    if (!config.projectDir || busy || envState) return
+    const timer = window.setTimeout(() => { void refreshEnv().catch(() => setError(tpl.env.unknownStatus)) }, 500)
     return () => window.clearTimeout(timer)
-  }, [refreshEnv])
+  }, [refreshEnv, config.projectDir, busy, envState, tpl])
 
-  /**
-   * 一键准备：调 ensure 并按结果给提示；成功后刷新环境状态。
-   * 返回 true 表示环境已就绪（status === 'ok'），供发布前确认流程判断是否可继续。
-   */
   async function runEnsure(): Promise<boolean> {
     if (ensuring) return false
     setEnsuring(true)
@@ -1230,19 +994,17 @@ function PipelinePage() {
     try {
       const result = await invoke<EnsureRepoResult>('ensure_github_repo_ready', {
         projectDir: config.projectDir,
-        owner: config.owner,
-        repo: config.repo,
-        isPublic: true,
+        owner: config.owner.trim(),
+        repo: config.repo.trim(),
+        isPublic,
       })
-      if (result.status === 'ok') {
-        setEnsureNotice(tpl.env.successNotice)
-        await refreshEnv()
-        return true
-      }
-      setEnsureError(ensureStatusText(result, tpl.env))
+      if (result.status === 'ok') return true
+      if (repoBlocked(result.status)) {
+        setEnvState(prev => prev && { ...prev, ready: false, status: result.status })
+      } else setEnsureError(ensureStatusText(result, tpl.env))
       return false
-    } catch (e) {
-      setEnsureError(`${tpl.env.statusGeneric} ${errMsg(e)}`)
+    } catch {
+      setEnsureError(tpl.env.statusGeneric)
       return false
     } finally {
       setEnsuring(false)
@@ -1299,13 +1061,11 @@ function PipelinePage() {
   const env = tpl.env
   const ownerRepoFilled = Boolean(config.owner.trim() && config.repo.trim())
   const missingItems = repoMissingItems(envState, env)
-  const envReady = Boolean(envState?.ready)
-  const envUnknown = Boolean(
-    envState
-    && !envState.ready
-    && envState.status !== 'ok'
-    && missingItems.length === 0,
-  )
+  const envReady = envState && repoReady(envState)
+  const blocked = repoBlocked(envState?.status)
+  const envUnknown = envState && envState.status !== 'ok'
+  const destination = config.owner.trim() + '/' + config.repo.trim()
+  const disabled = busy || staging || !config.projectDir.trim() || draft !== null
   const showSetupSteps = ensuring || Object.values(setupSteps).some((s) => s !== 'waiting')
 
   async function onCheck() {
@@ -1322,36 +1082,7 @@ function PipelinePage() {
     }
   }
 
-  /**
-   * 发布前环境确认：状态未就绪且 owner/repo 已填时弹窗询问是否一键修复。
-   * 确认 → 先 ensure（失败则中止本次发布并提示）；拒绝 → 继续原流程；
-   * 弹窗不可用时跳过询问按原流程继续。返回 true 表示可继续本次运行。
-   */
-  async function confirmEnvReady(): Promise<boolean> {
-    if (envReady || !ownerRepoFilled) return true
-    const items = missingItems.length ? missingItems.join('、') : env.unknownStatus
-    let repair: boolean
-    try {
-      repair = await ask(env.confirmMessage(items), { title: env.confirmTitle, kind: 'warning' })
-    } catch {
-      setError(env.confirmUnavailable)
-      return true
-    }
-    if (!repair) return true
-    const ok = await runEnsure()
-    if (!ok) {
-      setError(env.abortedNotice)
-      return false
-    }
-    return true
-  }
-
   async function execute(dryRun: boolean) {
-    if (!config.projectDir.trim()) {
-      setError(dryRun ? tpl.needFolderDryRun : tpl.needFolderRelease)
-      return
-    }
-    if (!(await confirmEnvReady())) return
     setRunning(true)
     setCancelling(false)
     setOutcome(null)
@@ -1412,24 +1143,43 @@ function PipelinePage() {
     }
   }
 
-  async function onPublish() {
-    if (!config.projectDir.trim()) {
-      setError(tpl.needFolderRelease)
-      return
-    }
-    // 正式发布：先做环境确认（未就绪弹窗一键修复，失败中止），再保持原有二次确认语义。
-    if (!(await confirmEnvReady())) return
+  async function start(action: Action) {
+    if (disabled || (action !== 'dryRun' && (!ownerRepoFilled || blocked))) return
+    setBusy(true)
+    setError('')
+    setEnsureError('')
+    setEnsureNotice('')
     try {
-      const confirmed = await ask(
-        tpl.releaseConfirmMessage(config.projectDir),
-        { title: tpl.releaseConfirmTitle, kind: 'warning' },
-      )
-      if (!confirmed) return
-    } catch {
-      setError(tpl.releaseConfirmUnavailable)
-      return
+      const completed = await runWorkflow(action, {
+        stagingFailed, isDirty, configExists,
+        save: async () => {
+          try {
+            return (await saveConfig(true)) !== null
+          } catch (error) {
+            throw new Error(t.project.saveFailedNotice(errMsg(error)))
+          }
+        },
+        check: async () => {
+          await verifyDisk()
+          try { return await refreshEnv() } catch { throw new Error(env.unknownStatus) }
+        },
+        confirmRepair: state => ask(env.confirmMessage(
+          config.projectDir, destination, isPublic ? env.public : env.private,
+          repoMissingItems(state, env).join(', ') || env.unknownStatus,
+        ), { title: env.confirmTitle, kind: 'warning' }),
+        ensure: async () => { await verifyDisk(); return runEnsure() },
+        confirmRelease: () => ask(tpl.releaseConfirmMessage(config.projectDir, destination), {
+          title: tpl.releaseConfirmTitle, kind: 'warning',
+        }),
+        run: async dryRun => { await verifyDisk(); await execute(dryRun) },
+      })
+      if (!completed) setError(env.abortedNotice)
+      else if (action === 'prepare') setEnsureNotice(env.successNotice)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : env.confirmUnavailable)
+    } finally {
+      setBusy(false)
     }
-    void execute(false)
   }
 
   const stateMeta: Record<NodeState, { label: string; icon: typeof Clock }> = {
@@ -1461,26 +1211,33 @@ function PipelinePage() {
               {missingItems.length > 0 && (
                 <p className="env-missing">
                   <span className="env-missing-label">{env.missingLabel}</span>
-                  {missingItems.join('、')}
+                  {missingItems.join(', ')}
                 </p>
               )}
-              {envUnknown && <p className="field-hint">{env.unknownStatus}</p>}
+              {envUnknown && <p className="error-text" role="alert">{ensureStatusText(envState, env)}</p>}
+              {ownerRepoFilled && envState?.status === 'ok' && envState.repoExists !== false && envState.empty == null && <p className="field-hint">{env.unknownStatus}</p>}
               {!ownerRepoFilled && <p className="field-hint">{env.needOwnerRepo}</p>}
             </>
           )}
-          {config.projectDir.trim() && !envReady && (
+          {ownerRepoFilled && <p className="field-hint">GitHub · {destination}{envState?.defaultBranch && ' · ' + env.defaultBranch + ' ' + envState.defaultBranch}</p>}
+          {config.projectDir.trim() && (
             <div className="form-actions env-action-row">
-              <button
+              <label>{env.visibility} <select className="settings-select" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
+                <option value="public">{env.public}</option>
+                <option value="private">{env.private}</option>
+              </select></label>
+              {!envReady && <button
                 type="button"
                 className="btn btn-primary"
-                disabled={ensuring || running || !ownerRepoFilled}
-                onClick={() => void runEnsure()}
+                disabled={disabled || blocked || !ownerRepoFilled}
+                onClick={() => void start('prepare')}
               >
                 {ensuring ? <Loader2 size={14} strokeWidth={1.7} className="spin" /> : <Rocket size={14} strokeWidth={1.7} />}
                 {ensuring ? env.actionRunning : env.action}
-              </button>
+              </button>}
             </div>
           )}
+          {blocked && <button type="button" className="btn btn-ghost btn-sm" disabled={busy || envChecking} onClick={() => { setError(''); void refreshEnv().catch(() => setError(env.unknownStatus)) }}>{env.recheck}</button>}
           {showSetupSteps && (
             <div className="setup-steps" role="list" aria-label={env.stepsLabel}>
               {(Object.keys(setupSteps) as SetupStepId[]).map((step) => {
@@ -1526,11 +1283,14 @@ function PipelinePage() {
           {tpl.overallStatus}{overallText}{running ? tpl.runningButtonsNote : ''}
         </p>
 
+        {staging && <p role="status">{t.project.staging}</p>}
+        {stagingFailed && <p role="alert" className="error-text">{t.project.stageBlocked}</p>}
+        {config.projectDir && isDirty && <p className="field-hint field-hint-warn">{draft !== null ? t.project.applyFirst : t.project.dirty}</p>}
         <div className="form-actions save-row">
-          <button type="button" className="btn btn-primary btn-dry" disabled={running || ensuring || !config.projectDir.trim()} onClick={() => void execute(true)}>
+          <button type="button" className="btn btn-primary btn-dry" disabled={disabled} onClick={() => void start('dryRun')}>
             <Play size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.dryRun}
           </button>
-          <button type="button" className="btn btn-danger" disabled={running || ensuring || !config.projectDir.trim()} onClick={() => void onPublish()}>
+          <button type="button" className="btn btn-danger" disabled={disabled || blocked || !ownerRepoFilled || stagingFailed} onClick={() => void start('publish')}>
             <Send size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.release}
           </button>
           {running && (
@@ -1615,22 +1375,21 @@ function AppShell() {
   const { t } = useI18n()
   const [activeId, setActiveId] = useState<string>('project')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [config, setConfig] = useState<ProjectConfigState>({
-    projectDir: '',
-    name: '',
-    version: '',
-    description: '',
-    owner: '',
-    repo: '',
-    artifacts: [],
-    javaGroupId: '',
-    copyright: '',
-    authors: '',
-    license: '',
-    homepage: '',
-    documentation: '',
-  })
+  const [loader] = useState(createProjectLoader)
+  const [session, setSession] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(0)
+  const [fields, setFields] = useState(() => blankConfig(''))
+  const [records, setRecords] = useState<ArtifactRecord[]>([])
+  const diskText = useRef<string | null | undefined>(undefined)
+  const [saved, setSaved] = useState<ProjectConfigState | null>(null)
   const [configExists, setConfigExists] = useState(false)
+  const [isPublic, setPublic] = useState(true)
+  const [draft, setDraft] = useState<string | null>(null)
+  const config = useMemo(() => ({ ...fields, artifacts: records.map(item => item.path) }), [fields, records])
+  const isDirty = configIsDirty(config, saved, draft)
+  const stagingFailed = records.some(item => item.error || baseName(item.path).includes(' '))
   const pages = [
     { id: 'project', label: t.nav.project, icon: Settings2, description: t.nav.projectDescription },
     { id: 'keys', label: t.nav.keys, icon: KeyRound, description: t.nav.keysDescription },
@@ -1638,20 +1397,9 @@ function AppShell() {
   ] as const
   const page = pages.find((item) => item.id === activeId) ?? pages[0]
 
-  const setConfigField = useCallback((patch: Partial<ProjectConfigState>) => {
-    setConfig((prev) => ({ ...prev, ...patch }))
-  }, [])
-
-  const shared = useMemo<SharedState>(
-    () => ({ config, setConfigField, configExists, setConfigExists }),
-    [config, setConfigField, configExists],
-  )
-
   // 最近项目与当前目录（切换器状态）：localStorage 恢复，AppShell 持有以便左上角切换。
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>(() => loadRecentProjects())
   const [switcherNotice, setSwitcherNotice] = useState('')
-  const configRef = useRef(config)
-  configRef.current = config
   const switcherRef = useRef<HTMLDivElement>(null)
 
   /** 记住一个项目到列表头部（同目录去重），并把扫到的回填展示名同步进列表。 */
@@ -1665,76 +1413,105 @@ function AppShell() {
     saveCurrentProjectDir(dir)
   }, [])
 
-  /**
-   * 共享切换逻辑：回填 projectDir → 读已有 jreleaser.yml 回填表单 →
-   * （可选）扫描本地项目并仅填空缺字段。ProjectPage 手动选目录的旧路径
-   * （onPickDir → loadExistingConfig）行为不变，切换器走本函数复用同一 loader。
-   */
-  const switchToProject = useCallback(
-    async (dir: string, opts: { scan: boolean }) => {
-      const texts = t.project
-      setConfigField({ projectDir: dir })
-      const loaded = await loadExistingConfigShared(dir, {
-        noConfig: texts.noConfigNotice,
-        loaded: texts.configLoadedNotice,
-        parseFailed: texts.configParseFailedNotice(''),
-        readFailed: texts.configReadFailedNotice(''),
-      })
-      setConfigExists(loaded.configExists)
-      if (loaded.patch) setConfigField(loaded.patch)
-      let notice = loaded.notice
-      let meta = { name: baseName(dir), owner: '', repo: '' }
-      if (opts.scan) {
-        try {
-          const info = await invoke<ScanProjectInfo>('scan_project_info', { projectDir: dir })
-          const current = configRef.current
-          const patch: Partial<ProjectConfigState> = {}
-          const filled: string[] = []
-          if (info.owner && !current.owner.trim()) { patch.owner = info.owner; filled.push(`owner=${info.owner}`) }
-          if (info.repo && !current.repo.trim()) { patch.repo = info.repo; filled.push(`repo=${info.repo}`) }
-          if (info.name && !current.name.trim()) { patch.name = info.name; filled.push(`name=${info.name}`) }
-          if (info.version && !current.version.trim()) { patch.version = info.version; filled.push(`version=${info.version}`) }
-          if (Object.keys(patch).length) setConfigField(patch)
-          meta = {
-            name: patch.name ?? current.name.trim() ?? baseName(dir),
-            owner: patch.owner ?? current.owner.trim(),
-            repo: patch.repo ?? current.repo.trim(),
-          }
-          notice = filled.length ? t.nav.scanNotice(filled.join(', ')) : t.nav.scanEmptyNotice
-        } catch (e) {
-          notice = t.nav.scanFailedNotice(errMsg(e))
-        }
-      } else {
-        const current = configRef.current
-        meta = {
-          name: current.name.trim() || baseName(dir),
-          owner: current.owner.trim(),
-          repo: current.repo.trim(),
-        }
-      }
-      rememberProject(dir, meta)
-      if (notice) setSwitcherNotice(notice)
-    },
-    [setConfigField, setConfigExists, rememberProject, t],
-  )
+  function switchToProject(dir: string) {
+    if (busy) return
+    void loader.load(dir,
+      () => invoke('read_project_config', { projectDir: dir }),
+      () => invoke('scan_project_info', { projectDir: dir }),
+      (blank, id) => {
+        setSession(id)
+        setLoading(true)
+        setFields(blank)
+        setRecords([])
+        setPending(0)
+        setDraft(null)
+        diskText.current = undefined
+        setSaved(null)
+        setConfigExists(false)
+        setPublic(true)
+        setSwitcherNotice('')
+      },
+      result => {
+        diskText.current = result.diskText
+        setFields(result.config)
+        setRecords(result.config.artifacts.map(path => ({ path, source: path })))
+        setConfigExists(result.exists)
+        setSaved(result.exists && !result.error ? result.saved : null)
+        const tp = t.project
+        const notice = result.error === 'read' ? tp.readError : result.error === 'parse' ? tp.parseError
+          : result.exists ? tp.configLoadedNotice : tp.noConfigNotice
+        const scan = result.scanFailed ? tp.scanError : result.filled.length ? t.nav.scanNotice(result.filled.join(', ')) : ''
+        setSwitcherNotice([notice, scan].filter(Boolean).join(' '))
+        rememberProject(dir, { ...result.config, name: result.config.name || baseName(dir) })
+        setLoading(false)
+      },
+    )
+  }
 
-  // 启动恢复：上次的当前目录若存在则静默回填（不扫描、不打扰表单里的手动输入）。
   useEffect(() => {
-    const savedDir = loadCurrentProjectDir()
-    if (!savedDir || savedDir === configRef.current.projectDir) return
-    setConfigField({ projectDir: savedDir })
-    void loadExistingConfigShared(savedDir, {
-      noConfig: t.project.noConfigNotice,
-      loaded: t.project.configLoadedNotice,
-      parseFailed: t.project.configParseFailedNotice(''),
-      readFailed: t.project.configReadFailedNotice(''),
-    }).then((loaded) => {
-      setConfigExists(loaded.configExists)
-      if (loaded.patch) setConfigField(loaded.patch)
-    })
-    // 仅启动挂载时执行一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const dir = loadCurrentProjectDir()
+    if (dir && !loader.current()) switchToProject(dir)
   }, [])
+
+  function setConfigField(patch: Partial<ProjectConfigState>) {
+    setFields(prev => ({ ...prev, ...patch }))
+    if (patch.artifacts) {
+      const paths = [...new Set(patch.artifacts)]
+      setRecords(prev => paths.map(path => prev.find(item => toPosix(item.path) === toPosix(path)) ?? { source: path, path }))
+    }
+  }
+
+  async function addArtifacts(files: string[]) {
+    if (busy || loading || session !== loader.current()) return
+    setPending(n => n + 1)
+    try {
+      await stageBatch(files,
+        sourcePath => invoke('stage_artifact_with_clean_name', { projectDir: config.projectDir, sourcePath }),
+        () => session === loader.current(),
+        additions => setRecords(prev => mergeArtifacts(prev, additions)),
+      )
+    } finally {
+      if (session === loader.current()) setPending(n => n - 1)
+    }
+  }
+
+  async function verifyDisk() {
+    let text: string | null
+    try {
+      text = await invoke<string | null>('read_project_config', { projectDir: config.projectDir })
+    } catch {
+      throw new Error(t.project.readError)
+    }
+    if (text !== diskText.current || session !== loader.current()) throw new Error(t.project.diskChanged)
+  }
+
+  async function saveConfig(fromPipeline: boolean) {
+    if (!isDirty && configExists) return ''
+    const tp = t.project
+    if (draft !== null) throw new Error(tp.applyFirst)
+    const missing = validateConfig(config, tp)
+    if (missing.length) throw new Error(tp.cannotSave(missing.join(tp.joinValidation)))
+    const target = toPosix(config.projectDir).replace(/\/+$/, '') + '/jreleaser.yml'
+    if (configExists || fromPipeline) {
+      const message = configExists ? tp.overwriteMessage(target) : tp.createMessage(target)
+      if (!(await ask(message, { title: tp.save, kind: 'warning' }))) return null
+    }
+    await verifyDisk()
+    const content = dumpYaml(config)
+    const written = await invoke<string>('write_project_config', { projectDir: config.projectDir, content })
+    if (session !== loader.current()) return null
+    diskText.current = content
+    setSwitcherNotice('')
+    setSaved(config)
+    setConfigExists(true)
+    return tp.savedNotice(written)
+  }
+
+  const shared: SharedState = {
+    config, configExists, setConfigField, switchToProject, isDirty, saveConfig, verifyDisk,
+    busy, setBusy, records, addArtifacts, staging: pending > 0, stagingFailed,
+    isPublic, setPublic, draft, setDraft,
+  }
 
   const [switcherOpen, setSwitcherOpen] = useState(false)
 
@@ -1764,7 +1541,7 @@ function AppShell() {
       const selected = await openDialog({ directory: true, multiple: false, title: t.project.folderLabel })
       if (typeof selected !== 'string' || !selected) return
       setSwitcherNotice('')
-      await switchToProject(selected, { scan: true })
+      switchToProject(selected)
     } catch (e) {
       setSwitcherNotice(t.project.chooseFolderFailedNotice(errMsg(e)))
     }
@@ -1781,7 +1558,7 @@ function AppShell() {
       return next
     })
     // 移除的若是当前项目：清当前目录记录（不改表单里的 projectDir，磁盘文件不动）
-    if (configRef.current.projectDir === projectDir) {
+    if (config.projectDir === projectDir) {
       saveCurrentProjectDir('')
     }
   }
@@ -1795,6 +1572,7 @@ function AppShell() {
             <button
               type="button"
               className="brand brand-switcher"
+              disabled={busy}
               aria-haspopup="menu"
               aria-expanded={switcherOpen}
               aria-label={t.nav.switchProject}
@@ -1823,7 +1601,7 @@ function AppShell() {
                             className="switcher-item-main"
                             role="menuitem"
                             aria-current={isCurrent ? 'true' : undefined}
-                            onClick={() => { setSwitcherOpen(false); void switchToProject(item.projectDir, { scan: false }) }}
+                            onClick={() => { setSwitcherOpen(false); switchToProject(item.projectDir) }}
                           >
                             <span className="switcher-item-check">{isCurrent ? <Check size={14} strokeWidth={1.8} /> : null}</span>
                             <span className="switcher-item-meta">
@@ -1860,7 +1638,7 @@ function AppShell() {
           <div className="nav-caption">{t.nav.caption}</div>
           <nav aria-label={t.nav.caption} className="flex flex-col gap-1">
             {pages.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
+              <button key={id} type="button" disabled={busy} onClick={() => setActiveId(id)} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
                 <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
               </button>
             ))}
@@ -1869,18 +1647,20 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.2.0 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.2.1 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
           <div className="workspace-scroll">
-            <section key={page.id} className="page-content" aria-labelledby="page-title">
+            <section key={`${page.id}-${session}`} className="page-content" aria-labelledby="page-title">
               <div className="page-heading">
                 <h1 id="page-title">{page.label}</h1><p>{page.description}</p>
               </div>
-              {page.id === 'project' && <ProjectPage />}
+              {switcherNotice && <p role="status" className="field-hint">{switcherNotice}</p>}
+              {loading && <p role="status">{t.project.readingConfig}</p>}
+              {!loading && page.id === 'project' && <div inert={busy} className="contents"><ProjectPage /></div>}
               {page.id === 'keys' && <KeysPage />}
-              {page.id === 'pipeline' && <PipelinePage />}
+              {!loading && page.id === 'pipeline' && <PipelinePage />}
             </section>
           </div>
         </main>
