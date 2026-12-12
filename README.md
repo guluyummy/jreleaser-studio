@@ -4,6 +4,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+<!-- 提示：GitHub 网页版不支持直接渲染仓库相对路径的 <video> 标签。
+     建议在 GitHub 网页编辑本文件时，直接把 assets/preview.mov 拖入编辑框，替换下方链接即可正常播放。 -->
 <video src="assets/preview.mov" data-autoplay="true" muted loop playsinline></video>
 
 ## ✨ 功能亮点
@@ -39,12 +41,22 @@
 > macOS 未做 Apple 公证。首次打开可能被 Gatekeeper 拦截：右键 App → 「打开」，或运行
 > `xattr -dr com.apple.quarantine "JReleaser Studio.app"` 解除隔离。
 
+## 📝 使用说明（首次发布必看）
+
+1. **准备 GitHub 仓库**  在项目根目录打开 Git 仓库，核对已有 `origin` 与目标仓库一致。缺少远端或远端为空时，可在发布流水线中确认准备操作。
+2. **配置密钥**：在「密钥管理」粘贴 GitHub Classic Token（`ghp_` 开头，勾选 `repo` 权限，如需推送 Actions 可同时勾选 `workflow`），点击「保存到系统钥匙串」并点「测试连接」确认有效。
+3. **填写配置**：在「项目配置」选择项目目录，补齐项目元数据（含主页链接与文档链接）及 GitHub 英文仓库名（不可含空格），点击「保存配置到项目目录」。
+4. **添加产物并发布**：拖入**文件名不含空格**的安装包产物，切到「发布流水线」先跑一次「模拟预演 (Dry-Run)」，全绿通过后再点「正式发布」。
+5. **云端双端自动打包（可选）**：把代码推到带 `v` 前缀的标签（如 `v0.3.0`），GitHub Actions 会自动编译 macOS + Windows 安装包并创建草稿 Release。
+
+> ⚠️ **防踩坑提示**：产物文件名**不要带空格**（如 `JReleaser Studio_0.3.0_aarch64.dmg`），否则 GitHub API 上传会报错失败；请改用无空格命名（如 `JReleaser-Studio_0.3.0_aarch64.dmg`）。
+
 ## 🚀 快速开始（自己构建）
 
 ### 环境要求
 
 - Node.js 18+
-- Rust（经 rustup 安装：https://rustup.rs）
+- Rust（经 [rustup](https://rustup.rs) 安装）
 - Tauri v2 系统依赖（见 [Tauri 前置说明](https://v2.tauri.app/start/prerequisites/)）
 
 ### 第一次跑起来
@@ -68,58 +80,58 @@ npm run tauri dev
 npm run tauri build -- --bundles dmg
 ```
 
-产物在 `src-tauri/target/release/bundle/`。
+产物位于 `src-tauri/target/release/bundle/`。
 
 ## ⚙️ 工作原理
 
 ```
 ┌──────────────────────────────┐
-│  React 界面（项目切换 / 表单）   │
+│  React 界面（项目切换 / 表单）  │
 └──────────────┬───────────────┘
                │ Tauri 命令
 ┌──────────────▼───────────────┐
-│  Rust 后端层                    │
-│  · 项目配置位于项目目录内       │
-│    固定文件 jreleaser.yml       │
-│  · Token：存系统钥匙串，发布时  │
-│    经环境变量注入子进程          │
-│  · 引擎查找：打包 / 开发双布局   │
+│  Rust 后端层                  │
+│  · 项目配置位于项目目录内     │
+│    固定文件 jreleaser.yml     │
+│  · Token：存系统钥匙串，发布时 │
+│    经环境变量注入子进程        │
+│  · 引擎查找：打包 / 开发双布局 │
 └──────────────┬───────────────┘
                │ 子进程调用
 ┌──────────────▼───────────────┐
-│  内置 JReleaser 引擎 1.27.0    │
-│  src-tauri/resources/jreleaser │
-│  （bin/jreleaser + lib/）      │
+│  内置 JReleaser 引擎 1.27.0   │
+│  src-tauri/resources/jreleaser│
+│  （bin/jreleaser + lib/）     │
 └──────────────────────────────┘
 ```
 
-- 界面生成的 `jreleaser.yml` 符合 JReleaser 1.27.0 的真实字段：GitHub 仓库名写入 `release.github.name`，校验和为 `checksum.algorithms: [SHA-256]`，分发固定为 `distributions.app`。
-- **Token 永不进前端、日志和 YAML**：完整 Token 只存 macOS 钥匙串（服务 `com.jreleaser.desktop`），仅在调用引擎时通过环境变量注入。
+- 界面生成的 `jreleaser.yml` 符合 JReleaser 1.27.0 规范：GitHub 仓库名写入 `release.github.name`，校验和为 `checksum.algorithms: [SHA-256]`，分发固定为 `distributions.app`。
+- GitHub Token 只持久化到系统钥匙串或凭据管理器（服务标识 `com.jreleaser.desktop`），不会写入项目 YAML 或 `studio-state.json`。
 
 ## 🗂 项目结构
 
 ```
-src/                        前端（React + TypeScript + Tailwind）
-  App.tsx                   四页 + 侧栏 + 项目切换器
-  i18n/                     自研双语词典（zh.ts / en.ts，按系统语言默认）
+src/                            前端（React + TypeScript + Tailwind）
+  App.tsx                       四页 + 侧栏 + 项目切换器
+  i18n/                         自研双语词典（zh.ts / en.ts，按系统语言默认）
   components/GitHistory.tsx 版本历史、文件摘要与回退确认
   utils/gitGraph.ts         SVG 分叉图布局
   utils/studioState.ts      设置迁移与顺序写入
   components/SettingsModal.tsx  设置弹窗
-  utils/errorTranslator.ts  引擎报错的人话翻译
-src-tauri/src/              Rust 后端
-  runner.rs                 引擎定位（开发/打包双兼容）、子进程与流水线日志
-  config_io.rs              配置读写 + 项目信息扫描（.git / package.json / Cargo.toml）
+  utils/errorTranslator.ts      引擎报错的人话翻译
+src-tauri/src/                  Rust 后端
+  runner.rs                     引擎定位（开发/打包双兼容）、子进程与流水线日志
+  config_io.rs                  配置读写 + 项目信息扫描（.git / package.json / Cargo.toml）
   git_history.rs            Git 提交图与文件摘要，回退逻辑见 git_history/rollback.rs
   studio_state.rs           应用设置文件读写
-  vault.rs                  系统钥匙串存取 Token
-  github.rs                 Token 测活（_GET /user_）
-  theme.rs                  跟随系统深浅色
+  vault.rs                      系统钥匙串 / 凭据管理器存取 Token
+  github.rs                     Token 测活（`GET /user`）
+  theme.rs                      跟随系统深浅色
 scripts/
-  download-jreleaser.mjs    跨平台下载引擎（Node 实现）
-  process-app-icon.py       液态玻璃图标处理管线
-icons-source/vitro/         Vitro 液态玻璃图标源工程（可复现）
-.github/workflows/release.yml  推 v* 标签自动双平台云端打包
+  download-jreleaser.mjs        跨平台下载引擎（Node 实现）
+  process-app-icon.py           液态玻璃图标处理管线
+icons-source/vitro/             Vitro 液态玻璃图标源工程（可复现）
+.github/workflows/release.yml   推 v* 标签自动双平台云端打包
 ```
 
 ## 🛠 技术栈
@@ -128,22 +140,30 @@ icons-source/vitro/         Vitro 液态玻璃图标源工程（可复现）
 - 内置 [JReleaser](https://jreleaser.org/) 1.27.0 standalone 引擎
 - 图标由 [Vitro](https://github.com/jhao941/Vitro) 设计液态玻璃效果后导出
 
-## 📝 使用说明
-
-1. 在「密钥管理」粘贴 GitHub Token（需要 `repo` 权限），点「检测」确认有效——Token 只存本机钥匙串
-2. 在「项目配置」选择项目目录、填写元数据与 GitHub 仓库，点「保存配置」
-3. 拖入产物文件（安装包），在「发布流水线」先点「预演 (Dry-Run)」看日志，再正式发布
-4. 如需自动打双平台安装包，把代码推到带 `v` 前缀的标签（如 `v0.3.0`），GitHub Actions 会云端打包并创建草稿 Release
-
-> 小提示：产物文件名不要带空格（如 `JReleaser Studio_...dmg`），否则 GitHub 上传链接会被空格弄坏导致发布失败，请用 `JReleaser-Studio_...dmg` 这类无空格命名。
-
 ## ❓ 常见问题
 
-**点预演/发布报「未找到内置 JReleaser 可执行文件」？**
-先运行 `npm run download:jreleaser` 确认 `src-tauri/resources/jreleaser/bin/jreleaser` 存在；打包版内引擎实际落点为 `Contents/Resources/resources/jreleaser/`，后端已兼容双布局查找，重启 App 再试。
+**1. 报错 `repository doesn't have a remote named 'origin'`？**
+本地项目目录还没关联 GitHub 远程仓库。在项目目录执行：
+```bash
+git remote add origin https://github.com/你的用户名/你的仓库名.git
+```
+关联后即可正常执行预演与发布。
 
-**Token 检测返回 401？**
-多半是 Token 过期或粘贴了空格，在「密钥管理」重新粘贴生成的新 Token 即可，检测不会回显完整 Token。
+**2. 模拟预演通过，但正式发布报 `failed to upload ... Unexpected error`？**
+最常见的原因有三个：
+- **产物文件名包含空格**：重命名为无空格文件名（如把空格改为 `-`）并重新保存配置。
+- **GitHub 仓库为空**：确认准备操作已在远程默认分支创建初始提交。
+- **残留草稿 Release**：去 GitHub 仓库的 Releases 页面删除上次失败留下的空草稿后重试。
+更详细的 HTTP 错误码可在项目目录的 `out/jreleaser/trace.log` 末尾查看。
+
+**3. 校验阶段提示「配置缺少必填项」？**
+请确认「项目配置」里的 **项目标识、版权声明、作者、许可证、主页链接、文档链接** 均已填写并点击过保存，且 GitHub 仓库名中不含空格。
+
+**4. 点预演/发布报「未找到内置 JReleaser 可执行文件」？**
+开发模式下先运行 `npm run download:jreleaser` 确认 `src-tauri/resources/jreleaser/bin/jreleaser` 存在；打包版内引擎实际落点为 `Contents/Resources/resources/jreleaser/`，后端已兼容单/双层布局查找，重启 App 再试。
+
+**5. Token 检测返回 401？**
+多半是 Token 过期、粘贴时带入了多余空格，或误填了 SSH Key（正确应为 `ghp_` 开头的 Personal Access Token）。在「密钥管理」重新粘贴保存即可。
 
 ## 📄 许可证
 
