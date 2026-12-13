@@ -1,0 +1,131 @@
+//! Cloud builds are triggered by creating exactly one release tag.
+mod git;
+pub mod status;
+#[cfg(test)]
+mod tests;
+
+use crate::repo_setup::{remote_https_url, token_is_plausible, validate_owner_repo};
+use std::path::Path;
+
+type BuildResult<T> = Result<T, &'static str>;
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudBuild {
+    tag: String,
+    head_sha: String,
+    workflow: String,
+}
+
+fn release_tag(version: &str) -> BuildResult<String> {
+    let version = version.trim();
+    let number = version.strip_prefix('v').unwrap_or(version);
+    if number.is_empty()
+        || number.len() > 200
+        || !number.as_bytes()[0].is_ascii_alphanumeric()
+        || !number
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        || number.contains("..")
+        || number.ends_with('.')
+        || number.ends_with(".lock")
+    {
+        return Err("invalid_input");
+    }
+    Ok(format!("v{number}"))
+}
+
+enum Operation<'a> {
+    Check,
+    Trigger(Option<&'a str>),
+}
+
+async fn execute(
+    project_dir: &str,
+    owner: &str,
+    repo: &str,
+    version: &str,
+    operation: Operation<'_>,
+) -> BuildResult<CloudBuild> {
+    let (owner, repo) = (owner.trim(), repo.trim());
+    if !validate_owner_repo(owner, repo) || project_dir.trim().is_empty() {
+        return Err("invalid_input");
+    }
+    let tag = release_tag(version)?;
+    let dir = Path::new(project_dir)
+        .canonicalize()
+        .map_err(|_| "invalid_project")?;
+    execute_with_remote(
+        &dir,
+        owner,
+        repo,
+        &tag,
+        operation,
+        remote_https_url(owner, repo),
+        crate::vault::read_secret,
+    )
+    .await
+}
+
+async fn execute_with_remote(
+    dir: &Path,
+    owner: &str,
+    repo: &str,
+    tag: &str,
+    operation: Operation<'_>,
+    url: String,
+    read_secret: impl FnOnce() -> Result<Option<String>, String>,
+) -> BuildResult<CloudBuild> {
+    let confirmed = match operation {
+        Operation::Check => None,
+        Operation::Trigger(expected) => expected,
+    };
+    let local = git::inspect(dir, owner, repo, tag, confirmed).await?;
+    let token = read_secret()
+        .map_err(|_| "token_missing")?
+        .ok_or("token_missing")?;
+    if !token_is_plausible(&token) {
+        return Err("token_missing");
+    }
+    let remote = git::Remote::new(url, token.trim()).await?;
+    remote.check(&local).await?;
+    if matches!(operation, Operation::Trigger(_)) {
+        let current = git::inspect(dir, owner, repo, tag, Some(&local.build.head_sha)).await?;
+        if current.branch != local.branch {
+            return Err("head_changed");
+        }
+        remote.publish(dir, &local.build).await?;
+    }
+    Ok(local.build)
+}
+
+#[tauri::command]
+pub async fn check_cloud_build_ready(
+    project_dir: String,
+    owner: String,
+    repo: String,
+    version: String,
+) -> Result<CloudBuild, String> {
+    execute(&project_dir, &owner, &repo, &version, Operation::Check)
+        .await
+        .map_err(String::from)
+}
+
+#[tauri::command]
+pub async fn trigger_cloud_build(
+    project_dir: String,
+    owner: String,
+    repo: String,
+    version: String,
+    expected_head: Option<String>,
+) -> Result<CloudBuild, String> {
+    execute(
+        &project_dir,
+        &owner,
+        &repo,
+        &version,
+        Operation::Trigger(expected_head.as_deref()),
+    )
+    .await
+    .map_err(String::from)
+}

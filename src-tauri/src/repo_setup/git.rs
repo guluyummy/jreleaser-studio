@@ -37,7 +37,7 @@ impl Drop for TempRepo {
 
 // Do not inherit GIT_DIR, index/object overrides, config injection, tracing or askpass.
 // Local inspection needs the user's normal URL rewrites. The push gets a clean HOME.
-pub(super) fn command(dir: &Path, isolated: bool) -> Command {
+pub(crate) fn command(dir: &Path, isolated: bool) -> Command {
     let mut cmd = Command::new("git");
     cmd.env_clear();
     for key in [
@@ -115,13 +115,13 @@ fn matches_target(url: &str, owner: &str, repo: &str) -> bool {
 }
 
 #[derive(PartialEq, Debug)]
-pub(super) enum Origin {
+pub(crate) enum Origin {
     Absent,
     Matches,
     Mismatch,
 }
 
-pub(super) async fn origin(dir: &Path, owner: &str, repo: &str) -> Result<Origin, ()> {
+pub(crate) async fn origin(dir: &Path, owner: &str, repo: &str) -> Result<Origin, ()> {
     if !dir.join(".git").try_exists().map_err(|_| ())? {
         return Ok(Origin::Absent);
     }
@@ -178,7 +178,7 @@ pub(super) async fn add_origin(dir: &Path, url: &str) -> bool {
         .is_some()
 }
 
-pub(super) async fn init(dir: &Path, branch: &str) -> bool {
+pub(crate) async fn init(dir: &Path, branch: &str) -> bool {
     run(command(dir, true).args(["init", "--template=", "-b", branch]))
         .await
         .is_some()
@@ -186,7 +186,7 @@ pub(super) async fn init(dir: &Path, branch: &str) -> bool {
 
 // The helper is constant. Only the push child receives the secret, and only
 // `get` writes it to Git's credential pipe. No store/erase side effects.
-const HELPER: &str = r#"credential.helper=!f() { if test "$1" = get; then printf '%s\n' 'username=x-access-token' "password=$JRS_PUSH_TOKEN"; fi; }; f"#;
+pub(crate) const HELPER: &str = r#"credential.helper=!f() { if test "$1" = get; then printf '%s\n' 'username=x-access-token' "password=$JRS_PUSH_TOKEN"; fi; }; f"#;
 
 pub(super) async fn push_empty_root(
     url: &str,

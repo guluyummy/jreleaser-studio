@@ -1,7 +1,7 @@
 //! 仓库准备与产物暂存。仅对确认的空库，从隔离的临时仓库推送空根提交。
 //! Token 仅从钥匙串读取，不进入 URL、参数、配置或日志。
 
-mod git;
+pub(crate) mod git;
 use git::Origin;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -108,12 +108,12 @@ fn is_valid_owner_or_repo(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 
-fn validate_owner_repo(owner: &str, repo: &str) -> bool {
+pub(crate) fn validate_owner_repo(owner: &str, repo: &str) -> bool {
     is_valid_owner_or_repo(owner) && is_valid_owner_or_repo(repo)
 }
 
 /// 百分号编码：仅保留无保留字符（字母、数字、`-._~`），其余字节 `%XX`。
-fn percent_encode(value: &str) -> String {
+pub(crate) fn percent_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
@@ -126,7 +126,7 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-fn repo_api_url(owner: &str, repo: &str) -> String {
+pub(crate) fn repo_api_url(owner: &str, repo: &str) -> String {
     format!(
         "https://api.github.com/repos/{}/{}",
         percent_encode(owner.trim()),
@@ -150,7 +150,7 @@ fn create_repo_endpoint(owner: &str, login: &str) -> String {
 
 /// 写入 `.git/config` 的 origin 地址（不含凭据）。owner/repo 已在入口校验
 /// （无空白/斜杠），此处原样拼接，与前端展示与扫描解析口径一致。
-fn remote_https_url(owner: &str, repo: &str) -> String {
+pub(crate) fn remote_https_url(owner: &str, repo: &str) -> String {
     format!("https://github.com/{}/{}.git", owner.trim(), repo.trim())
 }
 
@@ -173,14 +173,18 @@ fn staging_path(project_dir: &Path, cleaned_name: &str) -> PathBuf {
 
 /// Token 形貌校验（与 `github.rs` 测活一致）：trim 后非空、无空白/控制字符，
 /// 否则绝不拼进请求头（防头注入），直接判无效。
-fn token_is_plausible(token: &str) -> bool {
+pub(crate) fn token_is_plausible(token: &str) -> bool {
     let token = token.trim();
     !token.is_empty() && !token.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// HTTP 错误码 → `status` 映射（与 `verify_github_token` 同风格）：
 /// 401 → invalid；403 且有限流迹象 → rate_limited，其余 403 → forbidden；其余 → http。
-fn map_http_error_status(code: u16, headers: &[(String, String)], body: &str) -> &'static str {
+pub(crate) fn map_http_error_status(
+    code: u16,
+    headers: &[(String, String)],
+    body: &str,
+) -> &'static str {
     if code == 401 {
         "invalid"
     } else if code == 403 {
@@ -244,10 +248,10 @@ fn curl_program() -> &'static str {
     }
 }
 
-struct HttpResponse {
-    code: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct HttpResponse {
+    pub(crate) code: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 /// 内部 API 失败（只带枚举状态与 HTTP 码，绝不带响应体/凭据细节）。
@@ -274,7 +278,7 @@ impl ApiError {
 
 /// 用系统 curl 发一次 GitHub API 请求。返回 `Err(())` 表示网络层失败
 /// （子进程启动失败/超时/非零退出/无 HTTP 状态码），由调用方映射为 `network`。
-async fn github_api(
+pub(crate) async fn github_api(
     token: &str,
     method: &str,
     url: &str,

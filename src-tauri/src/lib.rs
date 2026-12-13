@@ -1,3 +1,4 @@
+mod cloud_build;
 mod config_io;
 mod git_history;
 mod github;
@@ -5,6 +6,7 @@ mod repo_setup;
 mod runner;
 mod studio_state;
 mod theme;
+mod upload_code;
 mod vault;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -22,11 +24,16 @@ pub fn run() {
             vault::get_secret,
             vault::delete_secret,
             github::verify_github_token,
+            cloud_build::check_cloud_build_ready,
+            cloud_build::trigger_cloud_build,
+            cloud_build::status::get_cloud_build_status,
             git_history::get_git_graph,
             git_history::get_commit_files,
             git_history::rollback_to_commit,
             repo_setup::ensure_github_repo_ready,
             repo_setup::check_github_repo_ready,
+            upload_code::check_upload_code,
+            upload_code::upload_code,
             repo_setup::stage_artifact_with_clean_name,
             runner::check_engine,
             runner::run_release,

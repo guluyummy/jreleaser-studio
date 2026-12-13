@@ -11,6 +11,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
+import { CloudBuild } from './components/CloudBuild'
 import { GitHistory } from './components/GitHistory'
 import { History } from 'lucide-react'
 import { SettingsModal } from './components/SettingsModal'
@@ -346,7 +347,6 @@ function validateConfig(config: ProjectConfigState, tp: Dictionary['project']) {
   if (!config.version.trim()) validation.push(tp.validation.version)
   if (!config.owner.trim()) validation.push(tp.validation.owner)
   if (!config.repo.trim()) validation.push(tp.validation.repo)
-  if (config.artifacts.length === 0) validation.push(tp.validation.artifacts)
   return validation
 }
 
@@ -681,9 +681,7 @@ function ProjectPage() {
             </div>
             {staging && <p role="status">{tp.staging}</p>}
             {config.artifacts.length === 0 ? (
-              showFieldWarn('artifacts') ? (
-                <p className="field-hint field-hint-warn">{tp.artifactsEmptyWarn}</p>
-              ) : null
+              <p className="field-hint">{tp.artifactsEmptyHint}</p>
             ) : (
               <ul className="artifact-list">
                 {config.artifacts.map((abs) => {
@@ -1145,6 +1143,16 @@ function PipelinePage() {
         <h3>{tpl.title}</h3>
         <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
 
+        <CloudBuild
+          projectDir={config.projectDir}
+          owner={config.owner.trim()}
+          repo={config.repo.trim()}
+          version={config.version.trim()}
+          busy={busy || staging || draft !== null}
+          setBusy={setBusy}
+        />
+
+
         <div className="env-status" aria-live="polite">
           <div className="env-status-head">
             <span className={envReady ? 'status-dot status-dot-ok' : envUnknown || missingItems.length ? 'status-dot status-dot-fail' : 'status-dot'} />
@@ -1597,7 +1605,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.3.2 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.4.0 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
