@@ -36,6 +36,20 @@ type Rule = {
 
 const RULES: Rule[] = [
   {
+    id: 'upload-timeout',
+    test: (l) => l.includes('sockettimeoutexception') || l.includes('read timed out'),
+    zh: {
+      title: '上传安装包超时',
+      detail: '等待服务器响应的时间超过了限制。',
+      action: '上传安装包超时，请检查网络连接、开启代理 TUN 模式，或稍后重试。',
+    },
+    en: {
+      title: 'Installer upload timed out',
+      detail: 'The server did not respond within the allowed time.',
+      action: 'Check your network connection, enable TUN mode in your proxy, or try again later.',
+    },
+  },
+  {
     id: 'unauthorized-401',
     test: (l) => l.includes('401') || l.includes('unauthorized') || l.includes('bad credentials'),
     zh: {

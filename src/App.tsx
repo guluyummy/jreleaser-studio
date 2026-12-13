@@ -1,6 +1,6 @@
 import { studio, type RecentProject } from './utils/studioState'
 import { useSyncExternalStore } from 'react'
-import { blankConfig, configFromParsed, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
+import { blankConfig, githubRelease, configFromParsed, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
 import { mergeArtifacts, repoBlocked, repoReady, runWorkflow, stageBatch, type Action, type ArtifactRecord, type CheckRepoResult } from './utils/release'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -133,14 +133,9 @@ function buildConfigObject(config: ProjectConfigState): Record<string, unknown> 
     project.languages = { java: { groupId: config.javaGroupId.trim() } }
   }
 
-  const github: Record<string, unknown> = {}
-  if (config.owner.trim()) github.owner = config.owner.trim()
-  if (config.repo.trim()) github.name = config.repo.trim()
-  github.overwrite = true
-
   const obj: Record<string, unknown> = {}
   if (Object.keys(project).length) obj.project = project
-  obj.release = { github }
+  obj.release = { github: githubRelease(config) }
   obj.checksum = { algorithms: ['SHA-256'] }
 
   const artifacts = config.artifacts
@@ -1602,7 +1597,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.3.0 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.3.2 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">

@@ -1,6 +1,6 @@
 project:
   name: jreleaser-studio
-  version: 0.3.0
+  version: 0.3.2
   description: A cross-platform desktop GUI client for JReleaser
   copyright: Copyright 2026 jreleaser-studio
   authors:
@@ -17,10 +17,12 @@ release:
     owner: guluyummy
     name: jreleaser-studio
     overwrite: true
+    connectTimeout: 60
+    readTimeout: 300
 checksum:
   algorithms:
     - SHA-256
 distributions:
   app:
     artifacts:
-      - path: src-tauri/target/release/bundle/dmg/JReleaser-Studio_0.3.0_aarch64.dmg
+      - path: src-tauri/target/release/bundle/dmg/JReleaser Studio_0.3.2_aarch64.dmg

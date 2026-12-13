@@ -7,6 +7,8 @@ export type ProjectConfigState = {
   description: string
   owner: string
   repo: string
+  connectTimeout?: number
+  readTimeout?: number
   artifacts: string[]
   /** 以下为引擎校验必填的项目元数据（可选填，留空不写入；不填则预演/发布会被引擎校验拦下） */
   javaGroupId: string
@@ -30,6 +32,16 @@ const DISTRIBUTION_KEY = 'app'
 
 export function toPosix(path: string): string {
   return path.replace(/\\/g, '/')
+}
+
+export function githubRelease(config: ProjectConfigState) {
+  const github: Record<string, unknown> = {}
+  if (config.owner.trim()) github.owner = config.owner.trim()
+  if (config.repo.trim()) github.name = config.repo.trim()
+  github.overwrite = true
+  github.connectTimeout = config.connectTimeout ?? 60
+  github.readTimeout = config.readTimeout ?? 300
+  return github
 }
 
 export function blankConfig(projectDir: string): ProjectConfigState {
@@ -63,6 +75,10 @@ export function configFromParsed(parsed: unknown, projectDir: string): Partial<P
 
   const release = (root.release ?? {}) as Record<string, unknown>
   const github = (release.github ?? {}) as Record<string, unknown>
+  for (const key of ['connectTimeout', 'readTimeout'] as const) {
+    const seconds = github[key]
+    if (typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds >= 0) patch[key] = seconds
+  }
   if (typeof github.owner === 'string') patch.owner = github.owner
   if (typeof github.name === 'string') patch.repo = github.name
   else if (typeof github.repo === 'string') patch.repo = github.repo
