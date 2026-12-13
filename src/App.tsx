@@ -846,6 +846,7 @@ function repoMissingItems(state: CheckRepoResult | null, env: Dictionary['pipeli
 function PipelinePage() {
   const { t, locale } = useI18n()
   const tpl = t.pipeline
+  const [mode, setMode] = useState<'cloud' | 'local'>('cloud')
   const { config, configExists, isDirty, saveConfig, verifyDisk, busy, setBusy, staging, stagingFailed, isPublic, setPublic, draft } = useShared()
   const [checking, setChecking] = useState(false)
   const [version, setVersion] = useState('')
@@ -1143,14 +1144,34 @@ function PipelinePage() {
         <h3>{tpl.title}</h3>
         <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
 
-        <CloudBuild
-          projectDir={config.projectDir}
-          owner={config.owner.trim()}
-          repo={config.repo.trim()}
-          version={config.version.trim()}
-          busy={busy || staging || draft !== null}
-          setBusy={setBusy}
-        />
+        <div className="mode-tabs" role="tablist" aria-label={tpl.modeLabel}>
+          {(['cloud', 'local'] as const).map((m) => (
+            <button key={m} type="button" role="tab" aria-selected={mode === m}
+              className="mode-tab" data-active={mode === m}
+              onClick={() => setMode(m)}>{tpl.modes[m]}</button>
+          ))}
+        </div>
+        <p className="field-hint">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
+
+        {mode === 'cloud' && (
+          <>
+            <ol className="cloud-steps" aria-label={tpl.cloudStepsLabel}>
+              <li><strong>{tpl.cloudStep1}</strong><span>{tpl.cloudStep1Hint}</span></li>
+              <li><strong>{tpl.cloudStep2}</strong><span>{tpl.cloudStep2Hint}</span></li>
+            </ol>
+            <CloudBuild
+              projectDir={config.projectDir}
+              owner={config.owner.trim()}
+              repo={config.repo.trim()}
+              version={config.version.trim()}
+              busy={busy || staging || draft !== null}
+              setBusy={setBusy}
+            />
+          </>
+        )}
+
+        {mode === 'local' && (
+        <>
 
 
         <div className="env-status" aria-live="polite">
@@ -1180,10 +1201,12 @@ function PipelinePage() {
           {ownerRepoFilled && <p className="field-hint">GitHub · {destination}{envState?.defaultBranch && ' · ' + env.defaultBranch + ' ' + envState.defaultBranch}</p>}
           {config.projectDir.trim() && (
             <div className="form-actions env-action-row">
-              <label>{env.visibility} <select className="settings-select" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
-                <option value="public">{env.public}</option>
-                <option value="private">{env.private}</option>
-              </select></label>
+              {envState?.repoExists === false && (
+                <label>{env.visibility} <select className="settings-select" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
+                  <option value="public">{env.public}</option>
+                  <option value="private">{env.private}</option>
+                </select></label>
+              )}
               {!envReady && <button
                 type="button"
                 className="btn btn-primary"
@@ -1274,6 +1297,8 @@ function PipelinePage() {
           </div>
         )}
         {error && <p className="error-text" role="alert">{error}</p>}
+        </>
+        )}
       </div>
 
       {diagnostics.length > 0 && (
@@ -1299,6 +1324,7 @@ function PipelinePage() {
         </div>
       )}
 
+      {mode === 'local' && (
       <div className="panel">
         <div className="log-head">
           <div>
@@ -1325,6 +1351,7 @@ function PipelinePage() {
         )}
         {!logOpen && <p className="hint">{tpl.logsCollapsedHint(logs.length)}</p>}
       </div>
+      )}
     </>
   )
 }
@@ -1605,7 +1632,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.4.1 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.5.0 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
