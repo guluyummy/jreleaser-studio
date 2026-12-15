@@ -68,7 +68,7 @@ async fn upload(
         git::SyncState::Behind => return Err("behind"),
         git::SyncState::Diverged => return Err("diverged"),
     }
-    let committed = git::commit_all(dir, message.unwrap_or(""), include_untracked.unwrap_or(true)).await?;
+    let committed = git::commit_all(dir, message.unwrap_or(""), include_untracked.unwrap_or(true), true).await?;
     let head = git::head_sha(dir).await?.ok_or("empty")?;
     git::push(dir, &branch, &url, &token, committed, Some(&head)).await?;
     Ok(UploadCodeResult {
@@ -78,6 +78,8 @@ async fn upload(
         commit: Some(head),
         pushed: true,
         remote: url,
+        excluded_files: Vec::new(),
+        ignored_artifacts: Vec::new(),
     })
 }
 
@@ -130,7 +132,6 @@ async fn clean_tree_skips_empty_commit_but_still_pushes() {
 async fn opt_out_leaves_untracked_files_alone() {
     let dir = repo();
     let p = dir.path();
-    let bare = clone_as_bare(p);
     fs::write(p.join("tracked.txt"), "v1").unwrap();
     run(p, &["add", "tracked.txt"]);
     run(p, &["commit", "-m", "tracked"]);
@@ -250,11 +251,102 @@ async fn detached_head_origin_mismatch_and_identity_are_reported() {
     let _ = out;
     fs::write(p.join("a.txt"), "a").unwrap();
     // 全局可能有身份：只断言“成功提交 或 identity”，绝不接受静默丢改动。
-    match git::commit_all(p, "msg", true).await {
+    match git::commit_all(p, "msg", true, true).await {
         Ok(true) => assert!(p.join("a.txt").exists()),
         Err("identity") => assert!(p.join("a.txt").exists()),
         other => panic!("unexpected: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn filtered_upload_preserves_staging_and_pushes_only_source() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("tracked.msi"), "original").unwrap();
+    run(p, &["add", "."]);
+    run(p, &["commit", "-m", "existing installer"]);
+    let bare = clone_as_bare(p);
+    fs::create_dir(p.join("nested")).unwrap();
+    for path in ["nested/a [1].ZIP", "local.dmg", "setup.ExE", "tracked.msi"] {
+        fs::write(p.join(path), "staged").unwrap();
+    }
+    run(p, &["add", "local.dmg", "tracked.msi"]);
+    fs::write(p.join("tracked.msi"), "unstaged").unwrap();
+    fs::File::create(p.join("large.bin"))
+        .unwrap()
+        .set_len(50 * 1024 * 1024)
+        .unwrap();
+    fs::write(p.join("source.txt"), "source").unwrap();
+    let preview = check_upload_code(p.to_str().unwrap().into(), "Owner".into(), "repo".into())
+        .await
+        .unwrap();
+    let mut files = preview.excluded_files;
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "large.bin",
+            "local.dmg",
+            "nested/a [1].ZIP",
+            "setup.ExE",
+            "tracked.msi"
+        ]
+    );
+    assert!(upload(p, bare.path(), None, None).await.unwrap().committed);
+    assert_eq!(
+        run(bare.path(), &["ls-tree", "-r", "--name-only", "HEAD"]),
+        "source.txt\ntracked.msi"
+    );
+    assert_eq!(run(p, &["show", "HEAD:tracked.msi"]), "original");
+    assert_eq!(run(p, &["show", ":tracked.msi"]), "staged");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.msi")).unwrap(),
+        "unstaged"
+    );
+    assert_eq!(
+        run(p, &["diff", "--cached", "--name-only"]),
+        "local.dmg\ntracked.msi"
+    );
+    assert!(!git::commit_all(p, "nothing left", true, true)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn cached_removal_survives_and_opt_out_respects_gitignore() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("old build.dmg"), "installer").unwrap();
+    run(p, &["add", "."]);
+    run(p, &["commit", "-m", "installer"]);
+    fs::write(p.join(".gitignore"), "*.dmg\n").unwrap();
+    run(p, &["rm", "--cached", "--", "old build.dmg"]);
+    fs::write(p.join("new.zip"), "archive").unwrap();
+    assert_eq!(
+        git::upload_preview(p).await.unwrap().ignored,
+        ["old build.dmg"]
+    );
+    assert!(git::commit_all(p, "cleanup", true, true).await.unwrap());
+    assert_eq!(run(p, &["ls-files"]), ".gitignore");
+    assert!(p.join("old build.dmg").is_file());
+    assert!(!git::commit_all(p, "tracked only", false, false)
+        .await
+        .unwrap());
+    assert!(git::commit_all(p, "opt out", true, false).await.unwrap());
+    assert_eq!(run(p, &["ls-files"]), ".gitignore\nnew.zip");
+}
+
+#[tokio::test]
+async fn first_upload_skips_artifacts_without_creating_an_empty_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    run(p, &["init", "--template=", "-b", "main"]);
+    fs::write(p.join("only.zip"), "archive").unwrap();
+    assert!(!git::commit_all(p, "empty", true, true).await.unwrap());
+    assert_eq!(git::head_sha(p).await.unwrap(), None);
+    fs::write(p.join("code"), "source").unwrap();
+    assert!(git::commit_all(p, "first", true, true).await.unwrap());
+    assert_eq!(run(p, &["ls-files"]), "code");
 }
 
 #[test]
@@ -265,7 +357,7 @@ fn execute_rejects_bad_input() {
         .unwrap();
     // 非法 owner / 过长 message / 非仓库目录。
     assert_eq!(
-        rt.block_on(execute("/tmp", "bad owner", "repo", None, true, fake_token()))
+        rt.block_on(execute("/tmp", "bad owner", "repo", None, true, true, fake_token()))
             .err(),
         Some("invalid_input")
     );
@@ -275,6 +367,7 @@ fn execute_rejects_bad_input() {
             "owner",
             "repo",
             Some(&"x".repeat(201)),
+            true,
             true,
             fake_token()
         ))
@@ -288,6 +381,7 @@ fn execute_rejects_bad_input() {
             "owner",
             "repo",
             None,
+            true,
             true,
             fake_token()
         ))

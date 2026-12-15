@@ -20,8 +20,19 @@ pub(super) enum SyncState {
     Diverged,
 }
 
+const LARGE_FILE: u64 = 50 * 1024 * 1024;
+
 pub(super) struct WorktreeStatus {
     pub clean: bool,
+    pub excluded: Vec<String>,
+    pub ignored: Vec<String>,
+}
+
+fn artifact(path: &str) -> bool {
+    let name = path.to_ascii_lowercase();
+    [".dmg", ".exe", ".msi", ".zip"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
 }
 
 /// 带超时的 git 调用（60s，与仓库其他模块一致）。
@@ -72,19 +83,142 @@ pub(super) async fn current_branch(dir: &Path) -> UploadResult<String> {
         .ok_or("detached")
 }
 
-/// 工作区是否有改动（已跟踪改动 + 未跟踪文件都算；被忽略文件不算）。
-pub(super) async fn worktree_status(dir: &Path) -> UploadResult<WorktreeStatus> {
+// 禁止重命名折叠，按 NUL 分隔，保留空格、换行和特殊字符。
+async fn worktree_status(dir: &Path) -> UploadResult<WorktreeStatus> {
     let out = read(
         dir,
         &[
             "status",
             "--porcelain=v1",
+            "-z",
+            "--no-renames",
             "--untracked-files=all",
             "--ignore-submodules=none",
         ],
     )
     .await?;
-    Ok(WorktreeStatus { clean: out.is_empty() })
+    let mut excluded = Vec::new();
+    for entry in out.split_terminator('\0') {
+        let path = entry.get(3..).ok_or("git_failed")?;
+        // 删除不引入文件内容。尤其要保留 git rm --cached 的删除记录。
+        if entry.starts_with('D') || entry.as_bytes()[1] == b'D' {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(dir.join(path)).map_err(|_| "git_failed")?;
+        if artifact(path) || (meta.is_file() && meta.len() >= LARGE_FILE) {
+            excluded.push(path.to_owned());
+        }
+    }
+    Ok(WorktreeStatus {
+        clean: out.is_empty(),
+        excluded,
+        ignored: Vec::new(),
+    })
+}
+
+pub(super) async fn upload_preview(dir: &Path) -> UploadResult<WorktreeStatus> {
+    let mut status = worktree_status(dir).await?;
+    let ignored = read(
+        dir,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            ":(icase)*.dmg",
+            ":(icase)*.exe",
+            ":(icase)*.msi",
+            ":(icase)*.zip",
+        ],
+    )
+    .await?;
+    status.ignored = ignored.split_terminator('\0').map(str::to_owned).collect();
+    Ok(status)
+}
+
+// 使用匿名文件传递 NUL 分隔的路径，避免命令行长度限制。
+fn input(bytes: &[u8]) -> UploadResult<Stdio> {
+    use std::io::{Seek, Write};
+    let mut file = tempfile::tempfile().map_err(|_| "git_failed")?;
+    file.write_all(bytes)
+        .and_then(|_| file.rewind())
+        .map_err(|_| "git_failed")?;
+    Ok(file.into())
+}
+
+// 真实暂存区可能已经含有安装包。用 HEAD 和允许的暂存差异构建独立提交索引，
+// 被排除的暂存内容仍留在原索引。复查 Git 对象大小，覆盖扫描后文件变大的情况。
+async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> UploadResult<()> {
+    let raw = read(
+        dir,
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "-z",
+        ],
+    )
+    .await?;
+    let mut fields = raw.split_terminator('\0');
+    let mut updates = String::new();
+    let mut blobs = String::new();
+    while let Some(header) = fields.next() {
+        let path = fields.next().ok_or("git_failed")?;
+        let parts: Vec<_> = header.split_ascii_whitespace().collect();
+        let [_, mode, _, oid, change] = parts.as_slice() else {
+            return Err("git_failed");
+        };
+        if *change != "D" {
+            if artifact(path) || excluded.iter().any(|s| s == path) {
+                continue;
+            }
+            if *mode != "160000" {
+                blobs.push_str(&format!("{oid}\n"));
+            }
+        }
+        updates.push_str(&format!("{mode} {oid}\t{path}\0"));
+    }
+    if !blobs.is_empty() {
+        let sizes = run(local(dir)
+            .args(["cat-file", "--batch-check=%(objectsize)"])
+            .stdin(input(blobs.as_bytes())?))
+        .await?;
+        let text = String::from_utf8(sizes.stdout).map_err(|_| "git_failed")?;
+        if !sizes.status.success()
+            || text.lines().count() != blobs.lines().count()
+            || text
+                .lines()
+                .any(|s| s.parse::<u64>().map_or(true, |n| n >= LARGE_FILE))
+        {
+            return Err("head_changed");
+        }
+    }
+    let base = if head_sha(dir).await?.is_some() {
+        "HEAD"
+    } else {
+        "--empty"
+    };
+    if !run(local(dir)
+        .env("GIT_INDEX_FILE", index)
+        .args(["read-tree", base]))
+    .await?
+    .status
+    .success()
+        || !run(local(dir)
+            .env("GIT_INDEX_FILE", index)
+            .args(["update-index", "-z", "--index-info"])
+            .stdin(input(updates.as_bytes())?))
+        .await?
+        .status
+        .success()
+    {
+        return Err("git_failed");
+    }
+    Ok(())
 }
 
 /// 当前 HEAD 的提交 SHA；尚无任何提交的空仓库返回 `None`。
@@ -112,18 +246,39 @@ pub(super) async fn commit_all(
     dir: &Path,
     message: &str,
     include_untracked: bool,
+    exclude_artifacts: bool,
 ) -> UploadResult<bool> {
-    if worktree_status(dir).await?.clean {
+    let status = worktree_status(dir).await?;
+    if status.clean {
         return Ok(false);
     }
     let stage = if include_untracked { "-A" } else { "-u" };
-    // flag 必须在 `--` 之前：`add -- -A` 会把 -A 当成路径名。
-    let staged = run(local(dir).args(["add", stage, "--"])).await?;
+    let mut add = local(dir);
+    add.args(["add", stage]);
+    if exclude_artifacts && !status.excluded.is_empty() {
+        let mut paths = String::from(".\0");
+        for path in &status.excluded {
+            paths.push_str(&format!(":(top,exclude,literal){path}\0"));
+        }
+        add.args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(input(paths.as_bytes())?);
+    }
+    let staged = run(&mut add).await?;
     if !staged.status.success() {
         return Err("git_failed");
     }
     // 暂存后仍无内容（例如只剩被忽略文件）：不提交。
-    let pending = run(local(dir).args(["diff", "--cached", "--quiet"])).await?;
+    let mut diff = local(dir);
+    let mut commit = local(dir);
+    let temp;
+    if exclude_artifacts {
+        temp = tempfile::tempdir().map_err(|_| "git_failed")?;
+        let index = temp.path().join("index");
+        filtered_index(dir, &index, &status.excluded).await?;
+        diff.env("GIT_INDEX_FILE", &index);
+        commit.env("GIT_INDEX_FILE", &index);
+    }
+    let pending = run(diff.args(["diff", "--cached", "--quiet"])).await?;
     match pending.status.code() {
         Some(0) => return Ok(false),
         Some(1) => (),
@@ -137,11 +292,9 @@ pub(super) async fn commit_all(
             message.to_owned()
         }
     };
-    let committed = run(
-        local(dir)
-            .env("GIT_EDITOR", "true")
-            .args(["commit", "-m", &message]),
-    )
+    let committed = run(commit
+        .env("GIT_EDITOR", "true")
+        .args(["commit", "-m", &message]))
     .await?;
     if committed.status.success() {
         return Ok(true);

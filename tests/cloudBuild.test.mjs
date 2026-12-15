@@ -134,6 +134,30 @@ for (const conclusion of ['success', 'failure', 'cancelled', null]) {
   })
 }
 
+test('artifact filtering resets on reopen and leaves ignored paths and untracked options independent', async t => {
+  const excludedFiles = ['out/App.DMG', 'app.Exe', 'bin/setup.MSI', 'dist/file.Zip', 'data/large.bin']
+  const ignoredArtifacts = ['ignored/setup.exe']
+  const preview = { status: 'dirty', branch: 'main', commit: null, excludedFiles, ignoredArtifacts }
+  const s = setup(t, [preview, preview, { status: 'ok' }])
+  await s.checkUpload()
+  s.setUploadOptions('', true, false)
+  s.cancel()
+  assert.equal(s.latest().excludeArtifacts, undefined)
+  await s.checkUpload()
+  assert.equal(s.latest().excludeArtifacts, true)
+  assert.equal(s.latest().includeUntracked, true)
+  s.setUploadOptions('', true, false)
+  s.setUploadOptions('edited', true)
+  assert.equal(s.latest().excludeArtifacts, false)
+  assert.deepEqual(s.latest().upload.excludedFiles, excludedFiles)
+  assert.deepEqual(s.latest().upload.ignoredArtifacts, ignoredArtifacts)
+  await s.confirmUpload()
+  assert.deepEqual(s.calls[2], ['upload_code', {
+    projectDir: project.projectDir, owner: project.owner, repo: project.repo,
+    message: 'edited', includeUntracked: true, excludeArtifacts: false,
+  }])
+})
+
 test('upload preview binds options and pushes without losing the lock on failure', async t => {
   const preview = { status: 'dirty', branch: 'main', commit: 'b'.repeat(40) }
   const s = setup(t, [preview, 'behind'])
@@ -144,7 +168,7 @@ test('upload preview binds options and pushes without losing the lock on failure
   assert.equal(s.latest().message, 'chore: upload')
   assert.equal(s.latest().includeUntracked, false)
   await s.confirmUpload()
-  assert.deepEqual(s.calls[1], ['upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo, message: 'chore: upload', includeUntracked: false }])
+  assert.deepEqual(s.calls[1], ['upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo, message: 'chore: upload', includeUntracked: false, excludeArtifacts: true }])
   assert.equal(s.latest().error, 'behind')
   assert.deepEqual(s.locks, [true, false])
 })

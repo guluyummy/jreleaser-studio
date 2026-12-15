@@ -10,7 +10,11 @@ type BuildStatus = Progress & {
   releasesUrl: string
 }
 type Run = Target & Pick<CloudProject, 'owner' | 'repo'>
-export type UploadPreview = { status: 'clean' | 'dirty'; branch: string; commit: string | null }
+export type UploadPreview = {
+  status: 'clean' | 'dirty'; branch: string; commit: string | null
+  excludedFiles: string[]
+  ignoredArtifacts: string[]
+}
 export type UploadResult = { status: string; branch: string; committed: boolean; commit: string | null; pushed: boolean; remote: string }
 // 与后端 repo_setup.rs 的 CheckResult / EnsureResult（camelCase）对齐；远端字段不可知时为 null。
 export type CheckResult = {
@@ -30,6 +34,7 @@ export type CloudState = {
   upload?: UploadPreview
   message?: string
   includeUntracked?: boolean
+  excludeArtifacts?: boolean
   run?: Run
   result?: BuildStatus
   polling?: boolean
@@ -154,14 +159,14 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
 
   function openUploadPreview(id: number, preview: UploadPreview) {
     if (disposed || generation !== id || (state.phase && state.phase !== 'uploadPreview')) return false
-    update({ phase: 'uploadConfirm', upload: preview, message: '', includeUntracked: true })
+    update({ phase: 'uploadConfirm', upload: preview, message: '', includeUntracked: true, excludeArtifacts: true })
     return true
   }
 
   async function checkUpload() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'uploadPreview', error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true })
+    update({ phase: 'uploadPreview', error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true, excludeArtifacts: true })
     try {
       const upload = await invoke<UploadPreview>('check_upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo })
       if (generation === id && !openUploadPreview(id, upload)) update({ phase: undefined })
@@ -170,9 +175,9 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     }
   }
 
-  function setUploadOptions(message: string, includeUntracked: boolean) {
+  function setUploadOptions(message: string, includeUntracked: boolean, excludeArtifacts = state.excludeArtifacts ?? true) {
     if (disposed || state.phase !== 'uploadConfirm') return
-    update({ message, includeUntracked })
+    update({ message, includeUntracked, excludeArtifacts })
   }
 
   async function confirmUpload() {
@@ -184,6 +189,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
         projectDir: project.projectDir, owner: project.owner, repo: project.repo,
         message: state.message?.trim() ? state.message : undefined,
         includeUntracked: state.includeUntracked ?? true,
+        excludeArtifacts: state.excludeArtifacts ?? true,
       })
       if (generation === id) update({ phase: undefined, error: undefined, message: undefined })
       void result
@@ -208,7 +214,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     if (disposed) return
     if (state.phase === 'confirming') update({ phase: undefined, preview: undefined })
     if (state.phase === 'uploadConfirm') {
-      update({ phase: undefined, upload: undefined, message: undefined, includeUntracked: undefined })
+      update({ phase: undefined, upload: undefined, message: undefined, includeUntracked: undefined, excludeArtifacts: undefined })
     }
   }
 

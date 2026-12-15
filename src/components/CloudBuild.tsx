@@ -8,6 +8,15 @@ import { PipelineTrack, type NodeState } from './PipelineTrack'
 import { cloudStages } from '../utils/cloudStages'
 import './cloud-build.css'
 
+function UploadPaths({ title, paths }: { title: string; paths: string[] }) {
+  return <section className="cb-paths">
+    <strong>{title} ({paths.length})</strong>
+    {paths.length > 0 && <ul aria-label={title} tabIndex={0}>
+      {paths.map(path => <li key={path}><code>{path}</code></li>)}
+    </ul>}
+  </section>
+}
+
 type Props = CloudProject & { children: ReactNode; busy: boolean; setBusy: (busy: boolean) => void }
 
 export function CloudBuild(props: Props) {
@@ -193,6 +202,11 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy }
       </label>
       <label className="cb-check"><input type="checkbox" checked={includeUntracked ?? true}
         onChange={event => session.current?.setUploadOptions(draftMessage ?? '', event.target.checked)} />{c.uploadUntracked}</label>
+      <label className="cb-check"><input type="checkbox" checked={state.excludeArtifacts ?? true}
+        onChange={event => session.current?.setUploadOptions(draftMessage ?? '', includeUntracked ?? true, event.target.checked)} />{c.excludeArtifacts}</label>
+      <p>{c.ignoreHint}</p>
+      <UploadPaths title={state.excludeArtifacts === false ? c.matchedFiles : c.excludedFiles} paths={upload.excludedFiles} />
+      <UploadPaths title={c.ignoredArtifacts} paths={upload.ignoredArtifacts} />
       <div className="cb-row">
         <button type="button" className="btn" onClick={() => session.current?.cancel()}>{c.cancel}</button>
         <button type="button" className="btn btn-primary" onClick={() => session.current?.confirmUpload()}>{c.uploadCommit}</button>

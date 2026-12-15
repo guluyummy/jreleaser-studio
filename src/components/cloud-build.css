@@ -12,6 +12,18 @@
 .cb-confirm dt, .cb-confirm p { color: var(--text-2); }
 .cb-confirm .cb-row { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .cb-confirm { width: min(460px, 92vw); max-height: 90vh; padding: 22px; margin: auto; box-shadow: var(--modal-shadow); }
+.cb-paths { margin-block: 10px; }
+.cb-paths ul {
+  max-height: min(140px, 16vh);
+  overflow-y: auto;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  list-style: none;
+  user-select: text;
+}
+.cb-paths code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cb-confirm::backdrop { background: var(--overlay); }
 .cb-confirm h2 { font-size: 17px; font-weight: 600; }
 .cb-confirm dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin-block: 16px; }

@@ -1,7 +1,7 @@
 //! 上传代码：把项目目录的改动自动提交并推送到 origin。
 //!
 //! 约定（用户已选：自动提交并推送 + 冲突拦截）：
-//! - 默认包含未跟踪文件（`git add -A`，等价于 `.gitignore` 之外的新文件也提交）。
+//! - 默认包含未跟踪文件，默认过滤安装包和至少 50 MiB 的文件。
 //!   调用方显式传 `include_untracked: false` 时只提交已跟踪文件的改动
 //!   （`git add -u`），未跟踪文件保持不动。
 //! - 被忽略文件（`.gitignore` 命中）两种模式都不碰：`add -A/-u` 都不会收录它们。
@@ -25,6 +25,8 @@ pub struct UploadCodeResult {
     pub commit: Option<String>,
     pub pushed: bool,
     pub remote: String,
+    pub excluded_files: Vec<String>,
+    pub ignored_artifacts: Vec<String>,
 }
 
 mod git;
@@ -38,6 +40,7 @@ async fn execute(
     repo: &str,
     message: Option<&str>,
     include_untracked: bool,
+    exclude_artifacts: bool,
     read_secret: impl FnOnce() -> Result<Option<String>, String>,
 ) -> UploadResult<UploadCodeResult> {
     use crate::repo_setup::{
@@ -89,7 +92,7 @@ async fn execute(
     }
     // 4) 自动提交改动（默认 add -A 包含未跟踪文件；被忽略文件不受影响）。
     //    干净时不建空提交。
-    let committed = git::commit_all(&dir, &message, include_untracked).await?;
+    let committed = git::commit_all(&dir, &message, include_untracked, exclude_artifacts).await?;
     let head = git::head_sha(&dir).await?.ok_or("empty")?;
     // 5) 推送：推送前复检远端（拦截提交动作之后远端又前进的情况），
     //    远端拒绝同样只报错不留副作用，本地提交保留，用户处理后可重试。
@@ -101,6 +104,8 @@ async fn execute(
         commit: Some(head),
         pushed: true,
         remote,
+        excluded_files: Vec::new(),
+        ignored_artifacts: Vec::new(),
     })
 }
 
@@ -131,7 +136,7 @@ pub async fn check_upload_code(
         Origin::Matches => (),
     }
     let branch = git::current_branch(&dir).await.map_err(String::from)?;
-    let status = git::worktree_status(&dir)
+    let status = git::upload_preview(&dir)
         .await
         .map_err(String::from)?;
     let head = git::head_sha(&dir).await.map_err(String::from)?;
@@ -142,6 +147,8 @@ pub async fn check_upload_code(
             "dirty".to_string()
         },
         branch,
+        excluded_files: status.excluded,
+        ignored_artifacts: status.ignored,
         committed: false,
         commit: head,
         pushed: false,
@@ -156,6 +163,7 @@ pub async fn upload_code(
     repo: String,
     message: Option<String>,
     include_untracked: Option<bool>,
+    exclude_artifacts: Option<bool>,
 ) -> Result<UploadCodeResult, String> {
     execute(
         &project_dir,
@@ -163,6 +171,7 @@ pub async fn upload_code(
         &repo,
         message.as_deref(),
         include_untracked.unwrap_or(true),
+        exclude_artifacts.unwrap_or(true),
         crate::vault::read_secret,
     )
     .await
