@@ -340,6 +340,3 @@ h1 { font-size: 22px; letter-spacing: -.4px; font-weight: 700; color: var(--text
 .mode-tabs { display: inline-flex; gap: 4px; padding: 4px; margin: 12px 0 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--sidebar); }
 .mode-tab { padding: 6px 14px; border-radius: 7px; font-size: 13px; color: var(--text-2); }
 .mode-tab[data-active="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
-.cloud-steps { list-style: none; display: grid; gap: 6px; margin: 10px 0 2px; padding: 0; }
-.cloud-steps li { display: flex; gap: 10px; align-items: baseline; font-size: 13px; color: var(--text-2); }
-.cloud-steps strong { color: var(--text); white-space: nowrap; }

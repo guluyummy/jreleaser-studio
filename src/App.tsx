@@ -11,6 +11,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
 import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
+import { PipelineTrack, type NodeState } from './components/PipelineTrack'
 import { CloudBuild } from './components/CloudBuild'
 import { GitHistory } from './components/GitHistory'
 import { History } from 'lucide-react'
@@ -755,7 +756,7 @@ function ProjectPage() {
 
 const STAGE_IDS = ['checksum', 'sign', 'release', 'package', 'announce'] as const
 
-type NodeState = 'waiting' | 'running' | 'done' | 'failed'
+
 
 type RunOutcome = { success: boolean; code: number | null; cancelled?: boolean } | null
 
@@ -1131,49 +1132,28 @@ function PipelinePage() {
     }
   }
 
-  const stateMeta: Record<NodeState, { label: string; icon: typeof Clock }> = {
-    waiting: { label: tpl.stateWaiting, icon: Clock },
-    running: { label: tpl.stateRunning, icon: Loader2 },
-    done: { label: tpl.stateDone, icon: Check },
-    failed: { label: tpl.stateFailed, icon: XCircle },
-  }
+  const header = <>
+    <h3>{tpl.title}</h3>
+    <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
+
+    <div className="mode-tabs" role="tablist" aria-label={tpl.modeLabel}>
+      {(['cloud', 'local'] as const).map((m) => (
+        <button key={m} type="button" role="tab" aria-selected={mode === m}
+          className="mode-tab" data-active={mode === m}
+          onClick={() => setMode(m)}>{tpl.modes[m]}</button>
+      ))}
+    </div>
+    <p className="field-hint">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
+  </>
+  if (mode === 'cloud') return <CloudBuild
+    projectDir={config.projectDir} owner={config.owner.trim()} repo={config.repo.trim()}
+    version={config.version.trim()} busy={busy || staging || draft !== null} setBusy={setBusy}
+  >{header}</CloudBuild>
 
   return (
     <>
       <div className="panel">
-        <h3>{tpl.title}</h3>
-        <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
-
-        <div className="mode-tabs" role="tablist" aria-label={tpl.modeLabel}>
-          {(['cloud', 'local'] as const).map((m) => (
-            <button key={m} type="button" role="tab" aria-selected={mode === m}
-              className="mode-tab" data-active={mode === m}
-              onClick={() => setMode(m)}>{tpl.modes[m]}</button>
-          ))}
-        </div>
-        <p className="field-hint">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
-
-        {mode === 'cloud' && (
-          <>
-            <ol className="cloud-steps" aria-label={tpl.cloudStepsLabel}>
-              <li><strong>{tpl.cloudStep1}</strong><span>{tpl.cloudStep1Hint}</span></li>
-              <li><strong>{tpl.cloudStep2}</strong><span>{tpl.cloudStep2Hint}</span></li>
-            </ol>
-            <CloudBuild
-              projectDir={config.projectDir}
-              owner={config.owner.trim()}
-              repo={config.repo.trim()}
-              version={config.version.trim()}
-              busy={busy || staging || draft !== null}
-              setBusy={setBusy}
-            />
-          </>
-        )}
-
-        {mode === 'local' && (
-        <>
-
-
+        {header}
         <div className="env-status" aria-live="polite">
           <div className="env-status-head">
             <span className={envReady ? 'status-dot status-dot-ok' : envUnknown || missingItems.length ? 'status-dot status-dot-fail' : 'status-dot'} />
@@ -1240,25 +1220,7 @@ function PipelinePage() {
           {ensureError && <p className="error-text" role="alert">{ensureError}</p>}
         </div>
 
-        <div className="pipeline-track" role="list" aria-label={tpl.stagesLabel}>
-          {STAGE_IDS.map((id, i) => {
-            const node = tpl.nodes[i]
-            const state = nodeStates[i]
-            const meta = stateMeta[state]
-            const Icon = meta.icon
-            return (
-              <div key={id} role="listitem" className={`pipe-node pipe-${state}`}>
-                <span className="pipe-icon" aria-hidden="true">
-                  <Icon size={15} strokeWidth={1.8} className={state === 'running' ? 'spin' : undefined} />
-                </span>
-                <span className="pipe-label">{node.label}</span>
-                <span className="pipe-sub">{id}</span>
-                <span className={`pipe-state pipe-state-${state}`}>{meta.label}</span>
-                {i < STAGE_IDS.length - 1 && <span className="pipe-arrow" aria-hidden="true">→</span>}
-              </div>
-            )
-          })}
-        </div>
+        <PipelineTrack nodes={STAGE_IDS.map((id, i) => ({ id, label: tpl.nodes[i].label, state: nodeStates[i] }))} />
         <p className="status-line" role="status" aria-live="polite">
           <span className={outcome?.success ? 'status-dot status-dot-ok' : outcome && !outcome.success ? 'status-dot status-dot-fail' : 'status-dot'} />
           {tpl.overallStatus}{overallText}{running ? tpl.runningButtonsNote : ''}
@@ -1297,8 +1259,6 @@ function PipelinePage() {
           </div>
         )}
         {error && <p className="error-text" role="alert">{error}</p>}
-        </>
-        )}
       </div>
 
       {diagnostics.length > 0 && (
@@ -1324,7 +1284,6 @@ function PipelinePage() {
         </div>
       )}
 
-      {mode === 'local' && (
       <div className="panel">
         <div className="log-head">
           <div>
@@ -1351,7 +1310,6 @@ function PipelinePage() {
         )}
         {!logOpen && <p className="hint">{tpl.logsCollapsedHint(logs.length)}</p>}
       </div>
-      )}
     </>
   )
 }
@@ -1632,7 +1590,7 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.5.0 · macOS/Windows</div>
+            <div className="sidebar-footer version">v0.6.0 · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
