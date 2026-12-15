@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createCloudSession, githubLink } from '../src/utils/cloudBuild.ts'
+import { createCloudSession, githubLink, repoSetupAction } from '../src/utils/cloudBuild.ts'
 
 const project = { projectDir: '/one', owner: 'studio', repo: 'app', version: '1.0' }
 const target = { tag: 'v1.0', headSha: 'a'.repeat(40), workflow: 'release.yml' }
@@ -173,6 +173,143 @@ test('late upload preview does not replace the build confirmation', async t => {
   assert.equal(s.latest().phase, 'confirming')
   assert.equal(s.latest().upload, undefined)
 })
+
+const repoMissing = { status: 'ok', hasGit: true, hasOrigin: false, repoExists: false, defaultBranch: null, empty: null, ready: false, httpCode: null }
+const repoReady = { status: 'ok', hasGit: true, hasOrigin: true, repoExists: true, defaultBranch: 'main', empty: false, ready: true, httpCode: 200 }
+
+test('only a confirmed missing repository offers creation and visibility controls', () => {
+  assert.equal(repoSetupAction(repoMissing), 'create')
+  assert.equal(repoSetupAction({ ...repoMissing, hasOrigin: true }), 'create')
+  assert.equal(repoSetupAction({ ...repoReady, hasOrigin: false }), 'link')
+  assert.equal(repoSetupAction(repoReady), undefined)
+  assert.equal(repoSetupAction({ ...repoMissing, repoExists: null }), undefined)
+  assert.equal(repoSetupAction({ ...repoMissing, status: 'network' }), undefined)
+})
+const ensureOk = { status: 'ok', repoCreated: true, gitInitialized: true, originAdded: true, initialCommitPushed: true, httpCode: 201 }
+const workflowGen = { workflow: 'release.yml', kind: 'tauri' }
+const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
+
+test('cancel upload closes the preview, discards options and unlocks without pushing', async t => {
+  const s = setup(t, [{ status: 'dirty', branch: 'main', commit: null }, target])
+  await s.checkUpload()
+  s.setUploadOptions('discard', false)
+  s.cancel()
+  await s.confirmUpload()
+  assert.equal(s.calls.length, 1)
+  assert.deepEqual(s.locks, [true, false])
+  for (const key of ['phase', 'upload', 'message', 'includeUntracked']) assert.equal(s.latest()[key], undefined)
+  await s.check()
+  assert.equal(s.latest().phase, 'confirming')
+})
+
+test('resolved check errors stay separate from build errors and clear on retry', async t => {
+  const s = setup(t, ['workflow_missing', { ...repoMissing, status: 'no_token', repoExists: null }, repoReady])
+  await s.check()
+  await s.refreshRepo()
+  assert.equal(s.latest().repoError, 'no_token')
+  await s.refreshRepo()
+  assert.equal(s.latest().repoError, undefined)
+  assert.equal(s.latest().error, 'workflow_missing')
+})
+
+for (const failure of ['forbidden', { ...ensureOk, status: 'forbidden', repoCreated: false }]) {
+  test('failed creation holds lock through recovery and preserves ' + typeof failure + ' error', async t => {
+    const pending = Promise.withResolvers()
+    const s = setup(t, [failure, pending.promise])
+    const creating = s.createBlankRepo(false)
+    await flush()
+    assert.equal(s.latest().phase, 'repoCreate')
+    await s.checkUpload()
+    assert.equal(s.calls.length, 2)
+    pending.reject('network')
+    await creating
+    assert.equal(s.latest().repoError, 'forbidden')
+    assert.equal(s.latest().notice, undefined)
+    assert.deepEqual(s.locks, [true, false])
+  })
+}
+
+test('existing repo is not reported as created and failed refresh is not reported as refreshed', async t => {
+  const s = setup(t, [{ ...ensureOk, repoCreated: false }, repoReady, ensureOk, 'network'])
+  await s.createBlankRepo()
+  assert.equal(s.latest().notice, 'repo_ready')
+  await s.createBlankRepo()
+  assert.equal(s.latest().notice, 'repo_created')
+  assert.equal(s.latest().repoError, 'network')
+})
+
+test('refreshRepo fills repo on success and isolates repoError from the main error', async t => {
+  const ok = setup(t, [repoMissing, repoReady])
+  await ok.refreshRepo()
+  assert.equal(ok.latest().repo, repoMissing)
+  assert.equal(ok.latest().repoError, undefined)
+  assert.equal(ok.latest().error, undefined)
+  assert.deepEqual(ok.calls, [['check_github_repo_ready', repoArgs]])
+  assert.deepEqual(ok.locks, [true, false])
+  await ok.refreshRepo()
+  assert.equal(ok.latest().repo, repoReady)
+  assert.deepEqual(ok.locks, [true, false, true, false])
+
+  const bad = setup(t, ['network'])
+  await bad.refreshRepo()
+  assert.equal(bad.latest().repo, null)
+  assert.equal(bad.latest().repoError, 'network')
+  assert.equal(bad.latest().setupError, 'network')
+  assert.equal(bad.latest().error, undefined)
+  assert.deepEqual(bad.locks, [true, false])
+})
+
+test('generateWorkflow after workflow_missing refreshes repo, clears main error and sets notice', async t => {
+  const s = setup(t, ['workflow_missing', workflowGen, repoReady])
+  await s.check()
+  assert.equal(s.latest().error, 'workflow_missing')
+  await s.generateWorkflow()
+  assert.deepEqual(s.calls.slice(1), [
+    ['generate_cloud_workflow_template', { projectDir: project.projectDir }],
+    ['check_github_repo_ready', repoArgs],
+  ])
+  assert.equal(s.latest().notice, 'workflow_generated')
+  assert.equal(s.latest().generatedNotice, 'workflow_generated')
+  assert.equal(s.latest().error, undefined)
+  assert.equal(s.latest().repo, repoReady)
+  assert.deepEqual(s.locks, [true, false, true, false])
+})
+
+test('createBlankRepo passes isPublic, refreshes repo and sets repo_created notice', async t => {
+  const s = setup(t, [ensureOk, repoReady])
+  await s.createBlankRepo(false)
+  assert.deepEqual(s.calls, [
+    ['create_blank_github_repo', { ...repoArgs, isPublic: false }],
+    ['check_github_repo_ready', repoArgs],
+  ])
+  assert.equal(s.latest().repo, repoReady)
+  assert.equal(s.latest().notice, 'repo_created')
+  assert.equal(s.latest().publicRepo, false)
+  assert.deepEqual(s.locks, [true, false])
+})
+
+for (const stage of ['repoCheck', 'workflowGenerate', 'repoCreate']) {
+  test(`project switch during ${stage} drops the late response`, async t => {
+    const pending = Promise.withResolvers()
+    const responses = stage === 'repoCheck' ? [pending.promise]
+      : stage === 'workflowGenerate' ? [workflowGen, pending.promise]
+      : [ensureOk, pending.promise]
+    const old = setup(t, responses)
+    const pendingOp = stage === 'repoCheck' ? old.refreshRepo()
+      : stage === 'workflowGenerate' ? old.generateWorkflow() : old.createBlankRepo(true)
+    const count = old.states.length
+    old.dispose()
+    const current = setup(t, [repoReady], { ...project, projectDir: '/two' }, old.locks)
+    await current.refreshRepo()
+    pending.resolve(repoReady)
+    await pendingOp
+    await flush()
+    assert.equal(old.states.length, count)
+    assert.equal(current.latest().repo.projectDir, undefined)
+    assert.equal(current.latest().repo, repoReady)
+    assert.equal(current.calls[0][1].projectDir, '/two')
+  })
+}
 
 test('unknown errors omit internal details and links stay on the selected GitHub repository', async t => {
   const s = setup(t, ['private detail: /Users/example'])

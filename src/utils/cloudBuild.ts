@@ -12,8 +12,20 @@ type BuildStatus = Progress & {
 type Run = Target & Pick<CloudProject, 'owner' | 'repo'>
 export type UploadPreview = { status: 'clean' | 'dirty'; branch: string; commit: string | null }
 export type UploadResult = { status: string; branch: string; committed: boolean; commit: string | null; pushed: boolean; remote: string }
+// 与后端 repo_setup.rs 的 CheckResult / EnsureResult（camelCase）对齐；远端字段不可知时为 null。
+export type CheckResult = {
+  status: string; hasGit: boolean; hasOrigin: boolean; repoExists: boolean | null
+  defaultBranch: string | null; empty: boolean | null; ready: boolean; httpCode: number | null
+}
+export type EnsureResult = {
+  status: string; repoCreated: boolean; gitInitialized: boolean; originAdded: boolean
+  initialCommitPushed: boolean; httpCode: number | null
+}
+export type WorkflowTemplateResult = { workflowPath: string; kind: 'tauri' | 'generic' }
+export type CloudNotice = 'workflow_generated' | 'repo_created' | 'repo_ready'
 export type CloudState = {
   phase?: 'checking' | 'confirming' | 'pushing' | 'uploadPreview' | 'uploadConfirm' | 'uploading'
+    | 'repoCheck' | 'repoCreate' | 'workflowGenerate'
   preview?: Target
   upload?: UploadPreview
   message?: string
@@ -23,6 +35,13 @@ export type CloudState = {
   polling?: boolean
   refreshing?: boolean
   error?: string
+  repo?: CheckResult | null
+  // 仓库 setup 区专用错误，与主 error（云端打包/上传错误）隔离；setupError 为同值别名。
+  repoError?: string
+  setupError?: string
+  publicRepo?: boolean
+  notice?: CloudNotice
+  generatedNotice?: CloudNotice
 }
 
 type Invoke = <T>(command: string, args: Record<string, unknown>) => Promise<T>
@@ -36,10 +55,16 @@ export function githubLink(run: Pick<Run, 'owner' | 'repo'>, section: 'actions' 
   return url && (url === base || url.startsWith(`${base}/`) || url.startsWith(`${base}?`)) ? url : base
 }
 
+export function repoSetupAction(repo: CloudState['repo']) {
+  if (repo?.status !== 'ok') return
+  if (repo.repoExists === false) return 'create'
+  if (repo.repoExists && !repo.hasOrigin) return 'link'
+}
+
 // Each mounted project owns its lock, timer and request generation.
 export function createCloudSession(project: CloudProject, invoke: Invoke,
   publish: (state: CloudState) => void, setBusy: (busy: boolean) => void) {
-  let state: CloudState = {}
+  let state: CloudState = { publicRepo: true }
   let disposed = false
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -47,8 +72,79 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   function update(change: CloudState) {
     const locked = Boolean(state.phase)
     state = { ...state, ...change }
+    // repoError 与 setupError、notice 与 generatedNotice 同步为同一值，供两种命名口径读取。
+    if ('repoError' in change) state.setupError = change.repoError
+    if ('setupError' in change && !('repoError' in change)) state.repoError = change.setupError
+    if ('notice' in change) state.generatedNotice = change.notice
+    if ('generatedNotice' in change && !('notice' in change)) state.notice = change.generatedNotice
     if (locked !== Boolean(state.phase)) setBusy(!locked)
     publish(state)
+  }
+
+  // 建仓可能部分成功，恢复检测时优先保留原始失败原因。
+  async function reloadRepo(id: number, failure?: string) {
+    try {
+      const repo = await invoke<CheckResult>('check_github_repo_ready',
+        { projectDir: project.projectDir, owner: project.owner, repo: project.repo })
+      if (generation !== id || disposed) return
+      update({ repo, repoError: failure ?? (repo.status === 'ok' ? undefined : cloudError(repo.status)) })
+    } catch (reason) {
+      if (generation !== id || disposed) return
+      update({ repo: null, repoError: failure ?? cloudError(reason) })
+    }
+  }
+
+  // 对外刷新：phase='repoCheck' 锁 busy；成功清 repoError，失败保留 repo=null 并写 repoError。
+  async function refreshRepo() {
+    if (disposed || state.phase || state.polling || state.refreshing) return
+    const id = invalidate()
+    update({ phase: 'repoCheck', notice: undefined })
+    await reloadRepo(id)
+    if (generation === id && !disposed && state.phase === 'repoCheck') update({ phase: undefined })
+  }
+
+  function setPublicRepo(value: boolean) {
+    if (disposed) return
+    update({ publicRepo: value })
+  }
+
+  async function createBlankRepo(isPublic: boolean = state.publicRepo ?? true) {
+    if (disposed || state.phase || state.polling || state.refreshing) return
+    const id = invalidate()
+    update({ phase: 'repoCreate', publicRepo: isPublic, repoError: undefined, notice: undefined })
+    let notice: CloudNotice | undefined
+    let failure: string | undefined
+    try {
+      const result = await invoke<EnsureResult>('create_blank_github_repo',
+        { projectDir: project.projectDir, owner: project.owner, repo: project.repo, isPublic })
+      if (result.status !== 'ok') failure = cloudError(result.status)
+      else notice = result.repoCreated ? 'repo_created' : 'repo_ready'
+    } catch (reason) {
+      failure = cloudError(reason)
+    }
+    if (generation !== id || disposed) return
+    await reloadRepo(id, failure)
+    if (generation !== id || disposed) return
+    update({ phase: undefined, notice, error: notice && state.error === 'origin_missing' ? undefined : state.error })
+  }
+
+  // 生成工作流模板：成功后自动 refreshRepo 刷新仓库状态并 notice='workflow_generated'，
+  // 同时清掉 workflow_missing 主错误。注意生成后 check() 仍会因工作流未提交/未推送而失败
+  //（预期），组件需提示先点①上传代码再②打包。失败只写 repoError，不污染主 error。
+  async function generateWorkflow() {
+    if (disposed || state.phase || state.polling || state.refreshing) return
+    const id = invalidate()
+    update({ phase: 'workflowGenerate', repoError: undefined, notice: undefined })
+    try {
+      await invoke<WorkflowTemplateResult>('generate_cloud_workflow_template', { projectDir: project.projectDir })
+    } catch (reason) {
+      if (generation === id && !disposed) update({ phase: undefined, repoError: cloudError(reason) })
+      return
+    }
+    if (generation !== id || disposed) return
+    await reloadRepo(id)
+    if (generation !== id || disposed) return
+    update({ phase: undefined, error: state.error === 'workflow_missing' ? undefined : state.error, notice: 'workflow_generated' })
   }
 
   function invalidate() {
@@ -65,7 +161,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   async function checkUpload() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'uploadPreview', error: undefined, upload: undefined, message: '', includeUntracked: true })
+    update({ phase: 'uploadPreview', error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true })
     try {
       const upload = await invoke<UploadPreview>('check_upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo })
       if (generation === id && !openUploadPreview(id, upload)) update({ phase: undefined })
@@ -82,7 +178,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   async function confirmUpload() {
     if (disposed || state.phase !== 'uploadConfirm') return
     const id = invalidate()
-    update({ phase: 'uploading', upload: undefined })
+    update({ phase: 'uploading', upload: undefined, notice: undefined })
     try {
       const result = await invoke<UploadResult>('upload_code', {
         projectDir: project.projectDir, owner: project.owner, repo: project.repo,
@@ -99,7 +195,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   async function check() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'checking', error: undefined })
+    update({ phase: 'checking', error: undefined, notice: undefined })
     try {
       const preview = await invoke<Target>('check_cloud_build_ready', { ...project })
       if (generation === id) update({ phase: 'confirming', preview })
@@ -109,14 +205,18 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   }
 
   function cancel() {
-    if (!disposed && state.phase === 'confirming') update({ phase: undefined, preview: undefined })
+    if (disposed) return
+    if (state.phase === 'confirming') update({ phase: undefined, preview: undefined })
+    if (state.phase === 'uploadConfirm') {
+      update({ phase: undefined, upload: undefined, message: undefined, includeUntracked: undefined })
+    }
   }
 
   async function confirm() {
     if (disposed || state.phase !== 'confirming' || !state.preview) return
     const id = invalidate()
     const expectedHead = state.preview.headSha
-    update({ phase: 'pushing', preview: undefined })
+    update({ phase: 'pushing', preview: undefined, notice: undefined })
     try {
       const target = await invoke<Target>('trigger_cloud_build', { ...project, expectedHead })
       if (generation !== id) return
@@ -156,5 +256,6 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     if (state.phase) setBusy(false)
   }
 
-  return { check, cancel, confirm, refresh, stop, dispose, checkUpload, setUploadOptions, confirmUpload }
+  return { check, cancel, confirm, refresh, stop, dispose, checkUpload, setUploadOptions, confirmUpload,
+    refreshRepo, createBlankRepo, generateWorkflow, setPublicRepo }
 }

@@ -240,3 +240,213 @@ async fn rejection_rolls_back_but_unknown_keeps_tag() {
     );
     assert_eq!(run(dir.path(), &["tag"]), "v1");
 }
+
+// ---------- generate_workflow_template（template.rs）测试 ----------
+// `cloud_build.rs` 尚未声明 `mod template`（由集成方补 mod 与命令），
+// 故这里用 `include!` 引入同目录 `template.rs` 作为被测实现；
+// 集成后也可改走 `super::template::...`，二选一即可。
+mod template_under_test {
+    include!("template.rs");
+}
+use std::path::PathBuf;
+use template_under_test::{
+    generate_cloud_workflow_template, generate_workflow_template, WorkflowKind,
+};
+
+fn workflow_file(dir: &Path) -> PathBuf {
+    dir.join(".github").join("workflows").join("release.yml")
+}
+
+fn setup_tauri_conf(dir: &Path) {
+    let conf = dir.join("src-tauri").join("tauri.conf.json");
+    fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    fs::write(&conf, "{}").unwrap();
+}
+
+#[test]
+fn template_tauri_project_generates_tauri_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    setup_tauri_conf(dir.path());
+    let result = generate_workflow_template(dir.path().to_str().unwrap()).unwrap();
+    assert_eq!(result.kind, WorkflowKind::Tauri);
+    assert_eq!(result.kind, "tauri");
+    assert_eq!(result.kind.as_str(), "tauri");
+    let expected = workflow_file(&dir.path().canonicalize().unwrap());
+    assert_eq!(Path::new(&result.workflow_path), expected.as_path());
+    let value = serde_json::to_value(&result).unwrap();
+    assert_eq!(value["kind"], serde_json::json!("tauri"));
+    assert!(value["workflowPath"]
+        .as_str()
+        .unwrap()
+        .ends_with("release.yml"));
+    let content = fs::read_to_string(&expected).unwrap();
+    let lower = content.to_ascii_lowercase();
+    assert!(lower.contains("macos"), "Tauri template must mention macOS");
+    assert!(
+        lower.contains("windows"),
+        "Tauri template must mention Windows"
+    );
+    assert!(
+        content.contains("v*"),
+        "Tauri template must trigger on v* tags"
+    );
+}
+
+#[test]
+fn template_generic_project_generates_generic_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = generate_cloud_workflow_template(dir.path().to_str().unwrap()).unwrap();
+    assert_eq!(result.kind, WorkflowKind::Generic);
+    assert_eq!(result.kind, "generic");
+    let content = fs::read_to_string(workflow_file(dir.path())).unwrap();
+    assert!(content.contains("v*"));
+    assert!(content.contains("contents: read"));
+    assert!(content.contains("TODO"));
+}
+
+#[test]
+fn template_existing_workflow_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = workflow_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "SENTINEL").unwrap();
+    assert_eq!(
+        generate_workflow_template(dir.path().to_str().unwrap()).err(),
+        Some("workflow_exists")
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "SENTINEL");
+    // 以目录形式占用 release.yml 同样算已存在。
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(
+        generate_workflow_template(dir.path().to_str().unwrap()).err(),
+        Some("workflow_exists")
+    );
+    assert!(file.is_dir());
+}
+
+#[test]
+fn template_second_call_returns_workflow_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    setup_tauri_conf(dir.path());
+    generate_workflow_template(dir.path().to_str().unwrap()).unwrap();
+    let file = workflow_file(dir.path());
+    let content = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        generate_workflow_template(dir.path().to_str().unwrap()).err(),
+        Some("workflow_exists")
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), content);
+}
+
+#[test]
+fn template_parent_tauri_root_from_blank_subdir() {
+    let parent = tempfile::tempdir().unwrap();
+    setup_tauri_conf(parent.path());
+    let child = parent.path().join("blank").join("subdir");
+    fs::create_dir_all(&child).unwrap();
+    let result = generate_workflow_template(child.to_str().unwrap()).unwrap();
+    assert_eq!(result.kind, WorkflowKind::Tauri);
+    assert!(workflow_file(parent.path()).exists());
+    assert!(!workflow_file(&child).exists());
+}
+
+#[test]
+fn template_stays_inside_nested_repository() {
+    let parent = tempfile::tempdir().unwrap();
+    setup_tauri_conf(parent.path());
+    for name in ["repo", "worktree"] {
+        let child = parent.path().join(name);
+        fs::create_dir(&child).unwrap();
+        if name == "repo" {
+            fs::create_dir(child.join(".git")).unwrap();
+        } else {
+            fs::write(child.join(".git"), "gitdir: ../metadata").unwrap();
+        }
+        let result = generate_workflow_template(child.to_str().unwrap()).unwrap();
+        assert_eq!(result.kind, WorkflowKind::Generic);
+        assert!(workflow_file(&child).is_file());
+        assert!(!workflow_file(parent.path()).exists());
+    }
+}
+
+#[test]
+fn template_invalid_inputs() {
+    assert_eq!(generate_workflow_template("").err(), Some("invalid_input"));
+    assert_eq!(
+        generate_workflow_template("   ").err(),
+        Some("invalid_input")
+    );
+    assert_eq!(
+        generate_workflow_template("/definitely/not/a/project/dir-xyz").err(),
+        Some("invalid_project")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("not-a-dir");
+    fs::write(&file, "x").unwrap();
+    assert_eq!(
+        generate_workflow_template(file.to_str().unwrap()).err(),
+        Some("invalid_project")
+    );
+}
+
+#[test]
+fn template_intermediate_regular_file_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join(".github");
+    fs::write(&blocker, "not a dir").unwrap();
+    assert_eq!(
+        generate_workflow_template(dir.path().to_str().unwrap()).err(),
+        Some("template_failed")
+    );
+    assert_eq!(fs::read_to_string(&blocker).unwrap(), "not a dir");
+    assert!(!workflow_file(dir.path()).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn template_symlink_escape_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("workflows")).unwrap();
+
+    // 中间目录 `.github` 是指向项目外的 symlink。
+    let project = tempfile::tempdir().unwrap();
+    symlink(outside.path(), project.path().join(".github")).unwrap();
+    let err = generate_workflow_template(project.path().to_str().unwrap()).err();
+    assert!(
+        matches!(err, Some("unsafe_path") | Some("workflow_exists")),
+        "unexpected error: {err:?}"
+    );
+    assert!(!outside.path().join("workflows/release.yml").exists());
+
+    // `workflows` 本身是 symlink。
+    let project2 = tempfile::tempdir().unwrap();
+    fs::create_dir_all(project2.path().join(".github")).unwrap();
+    symlink(
+        outside.path().join("workflows"),
+        project2.path().join(".github/workflows"),
+    )
+    .unwrap();
+    let err = generate_workflow_template(project2.path().to_str().unwrap()).err();
+    assert!(
+        matches!(err, Some("unsafe_path") | Some("workflow_exists")),
+        "unexpected error: {err:?}"
+    );
+    assert!(!outside.path().join("workflows/release.yml").exists());
+
+    // 目标 `release.yml` 本身是 symlink，指向项目外哨兵文件。
+    let sentinel = outside.path().join("sentinel.txt");
+    fs::write(&sentinel, "SENTINEL").unwrap();
+    let project3 = tempfile::tempdir().unwrap();
+    let target = workflow_file(project3.path());
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    symlink(&sentinel, &target).unwrap();
+    let err = generate_workflow_template(project3.path().to_str().unwrap()).err();
+    assert!(
+        matches!(err, Some("unsafe_path") | Some("workflow_exists")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "SENTINEL");
+    assert_eq!(fs::read_link(&target).unwrap(), sentinel);
+}

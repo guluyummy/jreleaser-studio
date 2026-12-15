@@ -232,6 +232,27 @@ impl<'a> Target<'a> {
         read: impl FnOnce() -> Result<Option<String>, String>,
         emit: impl Fn(&str, &str),
     ) -> Result<EnsureResult, String> {
+        self.ensure_inner(public, read, emit, true).await
+    }
+
+    /// 云端一键新建空白仓库：与 `ensure` 共用建库 / init / origin 逻辑，
+    /// 但 `push_empty=false` 使空根推送分支永不执行——绝不推空根提交，
+    /// 也绝不推任何本地提交（后续 `upload_code` 不会因此误判远端领先）。
+    pub(crate) async fn create_blank_repo(
+        &self,
+        public: bool,
+        read: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<EnsureResult, String> {
+        self.ensure_inner(public, read, |_, _| {}, false).await
+    }
+
+    async fn ensure_inner(
+        &self,
+        public: bool,
+        read: impl FnOnce() -> Result<Option<String>, String>,
+        emit: impl Fn(&str, &str),
+        push_empty: bool,
+    ) -> Result<EnsureResult, String> {
         let mut result = ensure_result("ok", false, false, false, false, None);
         let mut step = "repo";
         let mut vault_error = None;
@@ -316,7 +337,9 @@ impl<'a> Target<'a> {
             );
             step = "branch";
             emit(step, "running");
-            if remote.empty == Some(true) {
+            // 云端空白建库（push_empty=false）跳过此步：只建远程空白仓 +
+            // 关联 origin，不推空根（否则后续 upload_code 会误判远端领先）。
+            if push_empty && remote.empty == Some(true) {
                 result.initial_commit_pushed = git::push_empty_root(&self.push_url, branch, token)
                     .await
                     .map_err(ApiError::status)?;

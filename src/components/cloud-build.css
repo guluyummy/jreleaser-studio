@@ -30,3 +30,8 @@
 .cb-field { display: grid; gap: 6px; margin-top: 12px; color: var(--text); font-size: 13px; }
 .cb-field input { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
 .cb-check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text-2); font-size: 13px; }
+.cb-setup { margin-top: 10px; padding: 10px 12px; border-radius: 6px; background: var(--sidebar); display: grid; gap: 8px; }
+.cb-setup .cb-notice { color: var(--success); margin-top: 0; }
+.cb-setup p { margin-top: 0; }
+.cb-visibility { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.cb-visibility select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }

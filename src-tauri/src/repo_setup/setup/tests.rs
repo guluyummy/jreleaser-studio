@@ -65,6 +65,12 @@ impl Target<'_> {
         assert!(self.responses.as_ref().unwrap().lock().unwrap().is_empty());
         result
     }
+
+    async fn prepare_blank(&self) -> EnsureResult {
+        let result = self.create_blank_repo(true, token).await.unwrap();
+        assert!(self.responses.as_ref().unwrap().lock().unwrap().is_empty());
+        result
+    }
 }
 
 #[tokio::test]
@@ -273,6 +279,97 @@ async fn created_repo_uses_api_default_and_rechecks_live_refs() {
     assert_eq!(conflict.status, "branch_missing");
     assert!(!conflict.initial_commit_pushed);
     assert_eq!(git(&bare.0, &["for-each-ref"]).await, before);
+}
+
+#[tokio::test]
+async fn create_blank_repo_creates_repo_without_pushing_anything() {
+    let project = TempRepo::create().unwrap();
+    let bare = TempRepo::create().unwrap();
+    let dir = &project.0;
+    git(&bare.0, &["init", "--bare", "--template="]).await;
+    assert!(git::init(dir, "private").await);
+    fs::write(dir.join("tracked"), "private history").unwrap();
+    git(dir, &["add", "tracked"]).await;
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=Local",
+            "-c",
+            "user.email=local@example.org",
+            "commit",
+            "-m",
+            "private",
+        ],
+    )
+    .await;
+    fs::write(dir.join("tracked"), "staged").unwrap();
+    git(dir, &["add", "tracked"]).await;
+    fs::write(dir.join("tracked"), "unstaged").unwrap();
+    fs::write(dir.join("untracked"), "local").unwrap();
+    git(dir, &["config", "commit.gpgSign", "true"]).await;
+    let head = git(dir, &["rev-parse", "HEAD"]).await;
+    let index = fs::read(dir.join(".git/index")).unwrap();
+    let target = fixture(dir, &bare.0);
+    // (a) 仓库缺失：GET 404 → create → inspect 空（trunk 分支 404 + 空 refs）
+    target.reply("", 404, "{}");
+    target.reply("GET https://api.github.com/user", 200, r#"{"login":"org"}"#);
+    target.reply(
+        "POST https://api.github.com/user/repos",
+        201,
+        r#"{"default_branch":"trunk"}"#,
+    );
+    target.reply("/branches/trunk", 404, "{}");
+    target.empty_refs();
+    let result = target.prepare_blank().await;
+    assert_eq!(result.status, "ok");
+    assert!(result.repo_created && result.origin_added && !result.git_initialized);
+    assert!(
+        !result.initial_commit_pushed,
+        "create_blank_repo 绝不能推空根提交"
+    );
+    // origin 已关联到真实远端 URL（非 fixture 的 bare push_url）
+    assert_eq!(
+        git::origin(dir, "org", "demo").await,
+        Ok(git::Origin::Matches)
+    );
+    // 本地 HEAD / 暂存区 / 工作区不变
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]).await, head);
+    assert_eq!(fs::read(dir.join(".git/index")).unwrap(), index);
+    assert_eq!(git(dir, &["show", ":tracked"]).await.trim(), "staged");
+    assert_eq!(fs::read_to_string(dir.join("tracked")).unwrap(), "unstaged");
+    assert_eq!(fs::read_to_string(dir.join("untracked")).unwrap(), "local");
+    assert!(!fs::read_to_string(dir.join(".git/config"))
+        .unwrap()
+        .contains("fixture"));
+    // bare/shared 远端仍为空：没有任何 refs/heads（证明 push_empty_root 未被调用、
+    // 本地提交也未被推送）
+    assert!(git(&bare.0, &["for-each-ref"]).await.is_empty());
+}
+
+#[tokio::test]
+async fn create_blank_repo_existing_empty_repo_never_pushes_or_recreates() {
+    let project = TempRepo::create().unwrap();
+    let bare = TempRepo::create().unwrap();
+    git(&bare.0, &["init", "--bare", "--template="]).await;
+    let target = fixture(&project.0, &bare.0);
+    // (b) 仓库已存在且为空：200（不走 create），inspect 空，不推空根
+    target.reply("", 200, r#"{"default_branch":"main","size":0}"#);
+    target.reply("/branches/main", 404, "{}");
+    target.empty_refs();
+    let result = target.prepare_blank().await;
+    assert_eq!(result.status, "ok");
+    assert!(!result.repo_created && !result.initial_commit_pushed);
+    assert!(result.git_initialized && result.origin_added);
+    assert_eq!(
+        git(&project.0, &["symbolic-ref", "HEAD"]).await.trim(),
+        "refs/heads/main"
+    );
+    assert_eq!(
+        git::origin(&project.0, "org", "demo").await,
+        Ok(git::Origin::Matches)
+    );
+    assert!(git(&bare.0, &["for-each-ref"]).await.is_empty());
 }
 
 #[tokio::test]

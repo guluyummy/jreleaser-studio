@@ -368,6 +368,22 @@ pub async fn ensure_github_repo_ready(
         .await
 }
 
+/// 云端一键新建空白仓库：缺 origin 或远程仓库不存在时，只创建空白远程仓库
+/// （`auto_init=false`）并关联 origin、必要时本地 `git init`，绝不推空根提交、
+/// 绝不推用户本地提交（否则后续上传代码会误判远端领先并拦截）。
+#[tauri::command]
+pub async fn create_blank_github_repo(
+    project_dir: String,
+    owner: String,
+    repo: String,
+    is_public: Option<bool>,
+) -> Result<EnsureResult, String> {
+    let target = Target::new(Path::new(project_dir.trim()), owner.trim(), repo.trim());
+    target
+        .create_blank_repo(is_public.unwrap_or(true), crate::vault::read_secret)
+        .await
+}
+
 /* ---------------- 命令：产物文件名空格清洗暂存 ---------------- */
 
 /// 产物文件名（仅 basename）含空格时，流式复制到

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { Cloud, ExternalLink, RefreshCw } from 'lucide-react'
 import { useI18n } from '../i18n'
-import { createCloudSession, githubLink, type CloudProject, type CloudState } from '../utils/cloudBuild'
+import { createCloudSession, githubLink, repoSetupAction, type CloudProject, type CloudState } from '../utils/cloudBuild'
 import './cloud-build.css'
 
 type Props = CloudProject & { busy: boolean; setBusy: (busy: boolean) => void }
@@ -14,7 +14,7 @@ export function CloudBuild(props: Props) {
 }
 
 function BuildCard({ projectDir, owner, repo, version, busy, setBusy }: Props) {
-  const { t: { cloudBuild: c } } = useI18n()
+  const { t: { cloudBuild: c, pipeline: { env } } } = useI18n()
   const [state, setState] = useState<CloudState>({})
   const [openFailed, setOpenFailed] = useState(false)
   const session = useRef<ReturnType<typeof createCloudSession> | null>(null)
@@ -25,10 +25,21 @@ function BuildCard({ projectDir, owner, repo, version, busy, setBusy }: Props) {
   useLayoutEffect(() => {
     const current = createCloudSession({ projectDir, owner, repo, version }, invoke, setState, value => lock.current(value))
     session.current = current
+    // 挂载即检测仓库状态，决定是否显示「建空白仓库」setup 区（无缺失时不占位）。
+    const canCheck = [projectDir, owner, repo].every(value => value.trim())
+    if (canCheck) void current.refreshRepo()
     return () => current.dispose()
   }, [projectDir, owner, repo, version])
 
-  const { phase, preview, upload, message: draftMessage, includeUntracked, run, result, polling, refreshing, error } = state
+  const { phase, preview, upload, message: draftMessage, includeUntracked, run, result, polling, refreshing, error,
+    repo: repoStatus, repoError, notice, publicRepo } = state
+  const setupErrors: Record<string, string> = {
+    ...c.errors, no_token: env.statusNoToken, invalid: env.statusInvalid, forbidden: env.statusForbidden,
+    rate_limited: env.statusRateLimited, http: env.statusGeneric, branch_missing: env.branchMissing,
+  }
+  const setupErrorMessage = repoError && (Object.hasOwn(setupErrors, repoError) ? setupErrors[repoError] : env.statusGeneric)
+  const noticeText = notice === 'workflow_generated' ? c.workflowGeneratedHint
+    : notice === 'repo_created' ? c.repoCreatedHint : notice === 'repo_ready' ? c.repoReadyHint : undefined
   useLayoutEffect(() => {
     if (!preview) return
     const node = dialog.current!
@@ -43,6 +54,10 @@ function BuildCard({ projectDir, owner, repo, version, busy, setBusy }: Props) {
   }, [upload])
 
   const ready = [projectDir, owner, repo, version].every(value => value.trim())
+  const action = repoSetupAction(repoStatus)
+  const setupBusy = phase === 'repoCheck' ? c.repoChecking : phase === 'workflowGenerate' ? c.workflowGenerating
+    : phase === 'repoCreate' ? (action === 'link' ? c.linkingRepo : c.repoCreating) : undefined
+  const setupDisabled = busy || !!phase || polling || refreshing
   const message = error && Object.hasOwn(c.errors, error) ? c.errors[error as keyof typeof c.errors] : c.errors.unknown
   function open(section: 'actions' | 'releases') {
     setOpenFailed(false)
@@ -65,6 +80,32 @@ function BuildCard({ projectDir, owner, repo, version, busy, setBusy }: Props) {
         {phase === 'checking' ? c.checking : phase === 'pushing' ? c.pushing : c.start}
       </button>
     </div>
+    {(action || setupBusy || error === 'workflow_missing' || setupErrorMessage || noticeText) && <div className="cb-setup">
+      {action && <div className="cb-row">
+        {action === 'create' && <label className="cb-visibility">{c.visibility}
+          <select value={publicRepo ?? true ? 'public' : 'private'} disabled={setupDisabled}
+            onChange={event => session.current?.setPublicRepo(event.target.value === 'public')}>
+            <option value="public">{c.public}</option>
+            <option value="private">{c.private}</option>
+          </select>
+        </label>}
+        <button type="button" className="btn btn-primary btn-sm" disabled={setupDisabled}
+          onClick={() => session.current?.createBlankRepo(publicRepo ?? true)}>
+          {action === 'link' ? c.linkRepo : c.createBlankRepo}
+        </button>
+      </div>}
+      {error === 'workflow_missing' && <div className="cb-row">
+        <button type="button" className="btn btn-primary btn-sm" disabled={setupDisabled}
+          onClick={() => session.current?.generateWorkflow()}>
+          {c.generateWorkflow}
+        </button>
+      </div>}
+      {setupBusy && <p role="status">{setupBusy}</p>}
+      {repoError && <button type="button" className="btn btn-sm" disabled={setupDisabled}
+        onClick={() => session.current?.refreshRepo()}>{env.recheck}</button>}
+      {noticeText && <p className="cb-notice" role="status">{noticeText}</p>}
+      {setupErrorMessage && repoError !== error && <p className="cb-error" role="alert">{setupErrorMessage}</p>}
+    </div>}
     {upload && <dialog className="cb-confirm" ref={uploadDialog} aria-labelledby="cb-upload-title" onCancel={event => {
       event.preventDefault()
       session.current?.cancel()

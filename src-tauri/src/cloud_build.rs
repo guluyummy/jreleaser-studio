@@ -1,6 +1,7 @@
 //! Cloud builds are triggered by creating exactly one release tag.
 mod git;
 pub mod status;
+pub mod template;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +110,13 @@ pub async fn check_cloud_build_ready(
     execute(&project_dir, &owner, &repo, &version, Operation::Check)
         .await
         .map_err(String::from)
+}
+
+#[tauri::command]
+pub fn generate_cloud_workflow_template(
+    project_dir: String,
+) -> Result<template::WorkflowTemplate, String> {
+    template::generate_workflow_template(&project_dir).map_err(String::from)
 }
 
 #[tauri::command]
