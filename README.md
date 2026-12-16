@@ -1,25 +1,50 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" width="96" height="96" alt="JReleaser Studio 应用图标">
+  <img src="src-tauri/icons/icon.png" width="96" height="96" alt="JReleaser Studio">
 </p>
 
 # JReleaser Studio
 
-JReleaser Studio 是一款面向 macOS 和 Windows 的 GitHub 发布工具。你可以从本地项目推送版本标签，让 GitHub Actions 构建两端的安装包，也可以把已经打好的安装包交给内置的 [JReleaser](https://jreleaser.org/) 引擎发布。
+> 从选项目、填配置到打包发布，把 Git、GitHub Actions 和 [JReleaser](https://jreleaser.org/) 的常用操作放进一个桌面应用。第一次发版，也可以跟着界面一步步完成。
 
-[下载安装包](https://github.com/guluyummy/jreleaser-studio/releases) · [首次发布](#首次发布) · [常见问题](#常见问题) · [从源码运行](#从源码运行)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#-许可证) [![下载发行版](https://img.shields.io/github/v/release/guluyummy/jreleaser-studio?label=Release)](https://github.com/guluyummy/jreleaser-studio/releases)
 
-## 选哪种发布方式？
+**v0.6.1 更新** · 上传代码前可以查看排除清单，默认跳过安装包、压缩包和至少 50 MiB 的大文件。
 
-打开「发布流水线」，根据手头已有的内容选择一个模式。
+## ✨ 功能亮点
 
-| 你手上有什么 | 选择 | 执行结果 |
-| --- | --- | --- |
-| 项目源码，希望同时构建 macOS 和 Windows 安装包 | **云端自动打包** | 推送版本标签，触发仓库中的 GitHub Actions 工作流。使用配套的 Tauri 模板时，两端产物会汇入同一份 Release 草稿 |
-| 已经构建好的安装包，希望先检查配置再发布 | **本地引擎发布** | 内置 JReleaser 读取项目根目录的 `jreleaser.yml`，可先运行 Dry-Run，确认后再正式发布 |
+想在 Mac 上为 macOS 和 Windows 用户同时打包？打开「发布流水线 → 云端自动打包」，用四步准备一份 GitHub Release 草稿。
 
-例如，你在 Mac 上开发了一款 Tauri 应用，想给 Windows 用户提供安装包。只要仓库配置好了对应的工作流，就可以从 Mac 推送标签，交给 GitHub 的 Windows 运行器编译。
+1. **选项目** —— 选择本地目录后，尝试从 `.git/config`、`package.json` 和 `Cargo.toml` 读取仓库、项目名和版本号。
+2. **填配置** —— 可视化表单生成 `jreleaser.yml`，也可以直接编辑 YAML，再应用到表单。
+3. **上传代码** —— 检查提交说明和排除清单，确认后将改动提交并推送到 `origin`。
+4. **云端打包** —— 推送版本标签，配套的 GitHub Actions 工作流会并行构建两端安装包，汇入同一份 Release 草稿。
 
-## 下载安装
+手上已经有安装包？切到「本地引擎发布」，拖入产物并保存配置，先跑一次 Dry-Run 预演，查看日志后再决定是否正式发布。
+
+### 项目与版本管理
+
+- **多项目切换器**：左上角即可切换、添加、移除本地项目，自动记住上次打开的目录
+- **图形化 Git 版本历史**：在分叉树上查看分支、合并、HEAD 和标签，点击提交查看文件变更。默认安全回退会新增一条提交，保留原历史。高危硬重置需要二次确认。工作区有改动时，可勾选自动备份到 Git stash，包含未跟踪文件。回退仅在本地执行。
+- **覆盖更新保留配置**：从 v0.3.0 起，项目列表、上次打开的目录、语言和主题保存在系统应用配置目录的 `studio-state.json` 中。首次启动会自动迁移可读取的旧设置。正常覆盖安装时请保留该目录。
+
+### 配置与凭据
+
+- **版本号快捷递增**：版本框旁一键 `+0.0.1`
+- **一键填充默认元数据**：版权、许可证等常用字段自动补齐，减少手敲
+- **友好的校验提示**：刚打开不满屏红字，点保存或离开输入框后才提醒漏填
+- **Token 安全测活**：保存到系统钥匙串后可测试连接，检查令牌有效性和可识别的仓库权限
+
+### 打包与发布
+
+- **双模式发布流水线**：云端自动打包（上传代码 → 打标签触发双端构建）与本地引擎发布（Dry-Run / 正式发布）分开展示
+- **空白项目起步**：在环境状态区创建公开或私有仓库、关联已有仓库，缺少工作流时可生成 `release.yml` 模板
+- **一键上传代码**：自动提交工作区改动并推送到 origin，远端有新提交时拦截提示先同步
+- **云端双端打包**：五个节点展示代码同步、标签触发、macOS 打包、Windows 打包和发布草稿的状态，失败时可直达 Actions 日志
+- **产物拖拽**：直接把 `.dmg` / `.exe` / `.zip` 拖进产物区即可添加（云端打包可留空）
+- **可取消长任务**：本地引擎运行时可以取消。云端可以停止刷新，取消任务需前往 GitHub Actions
+- **中英双语、跟随系统深浅色**：首次启动按系统语言自动选择，切换即时生效
+
+## 📦 下载安装
 
 前往 [GitHub Releases](https://github.com/guluyummy/jreleaser-studio/releases)，展开所选版本的 **Assets**，按平台下载安装包。
 
@@ -32,25 +57,28 @@ macOS 版本使用临时签名，未经 Apple 公证。如果系统阻止首次�
 
 使用代码上传、标签推送和版本历史前，请在本机安装 [Git](https://git-scm.com/downloads)，并配置提交者姓名和邮箱。安装版已包含本地发布引擎。
 
-## 首次发布
+## 📝 使用说明（首次发布必看）
 
-### 1. 选项目，核对发布目标
+### 先准备项目和密钥
 
-在「项目配置」选择项目根目录。应用会尝试从 Git 配置、`package.json` 或 `Cargo.toml` 读取项目信息。请核对 **GitHub 所有者、仓库名和目标版本**，尤其是从别人的仓库复制或派生的项目。
+1. **选择项目目录** —— 在「项目配置」打开项目根目录，核对项目名、版本号、GitHub 所有者和仓库名。仓库名只填名称，例如 `jreleaser-studio`，不要填完整网址或带空格的应用显示名。
+2. **配置 GitHub Token** —— 在「密钥管理」粘贴 [个人访问令牌](https://github.com/settings/tokens)，点击「保存到系统钥匙串」，再点「测试连接」。如果使用经典令牌，私有仓库通常需要 `repo`，提交工作流文件还需 `workflow`。使用细粒度令牌时，选择目标仓库，按需授予内容写入、Actions 读取和工作流写入权限。创建仓库还需要相应的建库权限。
+3. **填写项目配置** —— 点击「填入常用默认值」，把作者、版权、许可证、主页和文档链接改成自己的信息。编辑 YAML 后，先点「应用并回填表单」，再点「保存配置到项目目录」。
+4. **添加产物（可选）** —— 云端打包可以留空。本地发布时，把已有安装包拖进产物区。应用会为含空格的文件名创建暂存副本，例如 `JReleaser Studio.dmg` 会变成 `JReleaser-Studio.dmg`，原文件保留。请在暂存完成后保存配置。
 
-- 版本可以填写 `0.6.1` 或 `v0.6.1`，云端生成的标签都是 `v0.6.1`。请换成你自己项目尚未使用的版本号。
-- 云端构建可以留空产物区。本地发布时，把已有安装包拖进产物区，补齐作者、许可证、主页等项目元数据。
-- 点击「保存配置到项目目录」写入 `jreleaser.yml`。也可以编辑 YAML 预览，点击「应用并回填表单」后再保存。
+### 方式一 · 云端自动打包（推荐）
 
-### 2. 配置 GitHub 访问权限
+在「发布流水线 → 云端自动打包」核对仓库、分支和目标版本。`0.6.1` 和 `v0.6.1` 都会生成标签 `v0.6.1`，请改成你的项目尚未使用的版本号。
 
-在「密钥管理」中粘贴 [GitHub 个人访问令牌](https://github.com/settings/tokens)，点击「保存到系统钥匙串」，再点「测试连接」。凭据保存在系统钥匙串或凭据管理器中，不写入项目 YAML、Git 远程地址或应用设置文件。
+#### 新项目还没有仓库或工作流？
 
-请按实际操作授权。上传代码和推送标签需要目标仓库的写入权限，查看构建进度需要读取 Actions。若要提交 `.github/workflows/` 下的文件，还需要修改工作流的权限。使用经典令牌时，注意检查 `workflow` 权限。连接测试通过后，具体操作仍受仓库权限和分支保护规则约束。
+- **没有远程仓库**时，在环境状态区选择公开或私有，再点「一键新建空白仓库」。应用会按需初始化本地 Git 并关联 `origin`。建库完成后，仍需点击「上传代码」推送首次提交。
+- **已有远程仓库但缺少 `origin`** 时，可以直接关联现有仓库。若 `origin` 指向其他仓库，请先核对目标。
+- **缺少工作流**时，点击「一键生成 release.yml 模板」。应用不会覆盖已有的 `.github/workflows/release.yml`。检查生成内容并上传代码后，再推送标签。
 
-### 3. 走云端自动打包
+Tauri 模板按 npm 项目编写，使用 `npm ci` 和 `npm run tauri build`。如果项目使用其他包管理器、构建目录或额外资源，请先调整模板。**通用模板只包含占位步骤**，需要自行补齐构建、产物上传和草稿创建逻辑。已有工作流也应确认支持 `v*` 标签推送，实际构建与发布行为由目标仓库的工作流决定。
 
-进入「发布流水线 → 云端自动打包」，核对环境状态中显示的仓库、分支和目标版本。五个节点展示同一次发布的进度。
+#### 上传、打标签、检查草稿
 
 **代码同步 → 标签触发 → macOS 打包 → Windows 打包 → 发布草稿**
 
@@ -63,24 +91,7 @@ macOS 版本使用临时签名，未经 Apple 公证。如果系统阻止首次�
 
 构建期间，应用每 10 秒查询一次状态。**「停止刷新」只停止本地轮询**，云端任务会继续执行。需要取消构建时，请到 GitHub Actions 操作。
 
-#### 新项目还没有仓库或工作流？
-
-- **没有远程仓库**时，在环境状态区选择公开或私有，再点「一键新建空白仓库」。应用会按需初始化本地 Git 并关联 `origin`。建库完成后，仍需点击「上传代码」推送首次提交。
-- **已有远程仓库但缺少 `origin`** 时，可以直接关联现有仓库。若 `origin` 指向其他仓库，请先核对目标。
-- **缺少工作流**时，点击「一键生成 release.yml 模板」。应用不会覆盖已有的 `.github/workflows/release.yml`。检查生成内容并上传代码后，再推送标签。
-
-Tauri 模板按 npm 项目编写，使用 `npm ci` 和 `npm run tauri build`。如果项目使用其他包管理器、构建目录或额外资源，请先调整模板。**通用模板只包含占位步骤**，需要自行补齐构建、产物上传和草稿创建逻辑。已有工作流也应确认支持 `v*` 标签推送，实际构建与发布行为由目标仓库的工作流决定。
-
-### 4. 已有安装包时，走本地引擎发布
-
-如果你已经有了安装包，可以跳过上面的云端步骤。
-
-1. 在「项目配置」检查产物路径。文件名含空格时，应用会尝试复制到暂存目录，并把副本文件名中的空格替换成 `-`。确认暂存成功后保存配置。
-2. 进入「发布流水线 → 本地引擎发布」，点击「检测内置引擎」，核对版本和仓库环境。
-3. 点击「模拟预演 (Dry-Run)」，展开「流水线日志」检查配置、产物和诊断提示。
-4. 确认目标仓库、版本和附件后，点击「正式发布」并再次确认。该操作会实际执行发布。
-
-## 上传代码时，哪些文件会进入 Git？
+#### 上传代码时，哪些文件会进入 Git？
 
 从 **v0.6.1** 起，上传确认框会列出本次排除的文件，以及 Git 已忽略的安装包和压缩包。你可以在提交前检查文件数量和相对路径。
 
@@ -95,34 +106,30 @@ Tauri 模板按 npm 项目编写，使用 `npm ci` 和 `npm run tauri build`。�
 
 云端打标签前仍会检查工作区。若排除的文件让 Git 继续显示未提交改动，请用 `git status --short` 核对原因。长期生成的安装包建议放入项目已忽略的输出目录。
 
-## 项目管理与版本历史
+### 方式二 · 本地引擎发布
 
-- **多项目切换**：左上角可以添加、切换或移除最近项目。应用会记住上次打开的目录，支持中英文和跟随系统的深浅色主题。
-- **版本历史**：在提交图中查看分支、合并、标签和文件变更。默认安全回退会创建一条新提交，保留原历史。硬重置需要二次确认。
-- **回退前备份**：工作区有改动时，可以授权应用用 Git stash 备份，包括未跟踪文件。回退只在本地执行，不会自动推送。
-- **覆盖安装**：最近项目、当前目录、语言和主题保存在系统应用配置目录的 `studio-state.json`。更新时请保留该目录。
+如果你已经有了安装包，可以跳过上面的云端步骤。
 
-## 常见问题
+1. 在「项目配置」检查产物路径。文件名含空格时，应用会尝试复制到暂存目录，并把副本文件名中的空格替换成 `-`。确认暂存成功后保存配置。
+2. 进入「发布流水线 → 本地引擎发布」，点击「检测内置引擎」，核对版本和仓库环境。
+3. 点击「模拟预演 (Dry-Run)」，展开「流水线日志」检查配置、产物和诊断提示。
+4. 确认目标仓库、版本和附件后，点击「正式发布」并再次确认。该操作会实际执行发布。
 
-### 显示「已同步」，为什么推送标签时仍提示分支未同步？
+> 本地流水线按「校验和 → 签名 → 发布 → 打包 → 公告」展示引擎进度。实际执行的阶段取决于项目配置。签名和公告的高级配置尚未接入图形界面。
 
-工作区干净只说明没有待提交的文件。本地可能还有未推送的提交。先点「上传代码」同步当前分支。若远端已有新提交，应用会停止上传，请先在本地完成同步并解决冲突。
+### 版本回退与覆盖更新
 
-### 标签已存在，但没有看到草稿，怎么办？
+在「版本历史」中选中提交，先查看文件变更，再点「回退到此版本」。默认的安全回退会把目标文件树保存为一条新提交。工作区有改动时，先授权使用 Git stash 备份，包括未跟踪文件。请记下备份 SHA，方便之后恢复。硬重置会移动当前分支指针，执行前需要二次确认。两种回退都只在本地执行。
 
-先到目标仓库的 Actions 页面，按标签和提交摘要找到对应运行。若构建失败，可以在 GitHub 上重新运行失败的任务。若已修改源码或工作流，请先上传改动并使用新的版本号。不要直接覆盖已发布的标签。
+覆盖安装时请保留系统应用配置目录。`studio-state.json` 保存最近项目、当前目录、语言和主题，项目发布配置仍保存在各自目录的 `jreleaser.yml` 中。
 
-### Windows 成功了，macOS 还在等待，为什么没有草稿？
+## 🚀 快速开始（自己构建）
 
-配套工作流需要两端成功后才创建草稿。打开 macOS 任务查看是否已分配运行器。如果 GitHub 提示运行器容量不足，任务可能仍在排队，延长编译超时无法增加可用机器。
-
-### 预演通过，正式发布却上传失败，先查哪里？
-
-先核对令牌写入权限、产物暂存结果和同版本 Release 的状态，再查看流水线日志。若出现 `SocketTimeoutException` 或 `Read timed out`，检查网络和项目配置中的 `connectTimeout`、`readTimeout`。生成配置的默认值分别为 60 秒和 300 秒。
-
-## 从源码运行
+### 环境要求
 
 项目使用 Tauri v2、Rust、React 19、TypeScript 和 Tailwind CSS 4。建议使用 Node.js 24 或 22.18 以上的 22.x 版本，以便直接运行测试。请先安装 [Rust 工具链](https://rustup.rs/) 和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+
+### 第一次跑起来
 
 ```bash
 git clone https://github.com/guluyummy/jreleaser-studio.git
@@ -134,7 +141,7 @@ npm run tauri dev
 
 下载脚本会为当前平台准备独立引擎，放在 `src-tauri/resources/jreleaser/`。默认下载最新版本，需要复现指定版本时可运行 `npm run download:jreleaser -- --version=1.27.0`。
 
-### 测试与构建
+### 运行检查
 
 在项目根目录执行前端测试、生产构建和 Rust 检查。
 
@@ -145,6 +152,8 @@ cd src-tauri
 cargo check
 cargo test
 ```
+
+### 打包
 
 回到项目根目录，按当前操作系统选择打包命令。
 
@@ -160,17 +169,127 @@ npm run tauri build -- --bundles nsis,msi
 
 本仓库的 [发布工作流](.github/workflows/release.yml) 仅由 `v*` 标签推送或手动运行触发。macOS 和 Windows 构建任务各有 30 分钟执行时限，macOS 产物上传前会校验应用签名和磁盘镜像。两个任务全部成功后，工作流将安装包汇入同一份 GitHub Release 草稿。
 
-### 源码导航
+## ⚙️ 工作原理
 
-| 位置 | 用途 |
-| --- | --- |
-| [App.tsx](src/App.tsx) | 项目配置、项目切换和本地发布界面 |
-| [CloudBuild.tsx](src/components/CloudBuild.tsx) · [PipelineTrack.tsx](src/components/PipelineTrack.tsx) | 云端操作和两种模式共用的五节点组件 |
-| [cloudBuild.ts](src/utils/cloudBuild.ts) · [cloudStages.ts](src/utils/cloudStages.ts) | 上传确认、构建轮询和任务状态映射 |
-| [upload_code](src-tauri/src/upload_code) · [cloud_build](src-tauri/src/cloud_build) | Git 提交过滤、标签推送、工作流模板和 Actions 查询 |
-| [runner.rs](src-tauri/src/runner.rs) · [vault.rs](src-tauri/src/vault.rs) | 本地引擎执行与系统凭据存取 |
-| [git_history](src-tauri/src/git_history) | Git 历史查询与本地回退 |
+```text
+React 界面 · 项目切换 / 表单与 YAML / 版本历史 / 双模式流水线
+    │
+    └── Tauri 命令 → Rust 后端
+          ├── 项目配置 → 项目根目录的 jreleaser.yml
+          ├── 凭据管理 → 系统钥匙串 / 凭据管理器
+          ├── 云端打包 → Git 提交和标签 → GitHub Actions → Release 草稿
+          └── 本地发布 → 内置 JReleaser → 预演日志或正式发布
+```
 
-## 许可证
+- **云端路径**：点击「云端双端打包」后，后端检查当前分支、工作区、`origin`、已提交的工作流和同名标签。确认时再次核对提交 SHA，然后推送标签。GitHub 根据该提交中的工作流构建，未保存的表单内容不会随标签上传。
+- **本地路径**：后端查找开发目录或应用包内的独立引擎，启动子进程，将日志和退出状态返回界面。常见错误会附带中文诊断和处理建议。
 
-MIT License
+- 界面生成的 `jreleaser.yml` 符合 JReleaser 1.27.0 规范：GitHub 仓库名写入 `release.github.name`，校验和为 `checksum.algorithms: [SHA-256]`，分发固定为 `distributions.app`。GitHub 上传默认写入 `connectTimeout: 60` 和 `readTimeout: 300`，避免大安装包上传超时。
+- GitHub Token 只持久化到系统钥匙串或凭据管理器（服务标识 `com.jreleaser.desktop`），不会写入项目 YAML 或 `studio-state.json`。云端打包同样只从钥匙串读 Token 打标签，不写进 `.git/config`。
+
+## 🗂 项目结构
+
+```
+src/                            前端（React + TypeScript + Tailwind）
+  App.tsx                       四页 + 侧栏 + 项目切换器，流水线含云端/本地双模式
+  i18n/                         自研双语词典（zh.ts / en.ts，按系统语言默认）
+  components/GitHistory.tsx     版本历史、文件摘要与回退确认
+  components/CloudBuild.tsx     仓库准备、上传确认、排除清单与云端构建
+  components/PipelineTrack.tsx  云端与本地共用的五节点流水线
+  utils/cloudStages.ts          GitHub Actions 任务与节点状态映射
+  utils/gitGraph.ts             SVG 分叉图布局
+  utils/studioState.ts          设置迁移与顺序写入
+  utils/cloudBuild.ts           云端轮询与项目隔离
+  components/SettingsModal.tsx  设置弹窗
+  utils/errorTranslator.ts      引擎报错的人话翻译
+src-tauri/src/                  Rust 后端
+  runner.rs                     引擎定位（开发/打包双兼容）、子进程与流水线日志
+  config_io.rs                  配置读写 + 项目信息扫描（.git / package.json / Cargo.toml）
+  git_history.rs                Git 提交图与文件摘要，回退逻辑见 git_history/rollback.rs
+  studio_state.rs               应用设置文件读写
+  vault.rs                      系统钥匙串 / 凭据管理器存取 Token
+  github.rs                     Token 测活（`GET /user`）
+  theme.rs                      跟随系统深浅色
+  repo_setup.rs                 仓库准备、产物暂存与 GitHub API
+  upload_code.rs                一键上传代码及文件预览
+  upload_code/git.rs            文件过滤、暂存、自动提交和推送
+  cloud_build.rs                云端双端打包触发与状态查询
+  cloud_build/template.rs       Tauri 和通用工作流模板
+  cloud_build/status.rs         查询 GitHub Actions 运行与任务状态
+tests/                          前端逻辑和工作流回归测试
+scripts/
+  download-jreleaser.mjs        跨平台下载引擎（Node 实现）
+  process-app-icon.py           液态玻璃图标处理管线
+icons-source/vitro/             Vitro 液态玻璃图标源工程（可复现）
+.github/workflows/release.yml   推 v* 标签自动双平台云端打包
+```
+
+## 🛠 技术栈
+
+- [Tauri v2](https://v2.tauri.app/) + Rust + React 19 + TypeScript + Tailwind CSS 4
+- 内置 [JReleaser](https://jreleaser.org/) standalone 引擎（v0.6.1 本地包使用 1.27.0）
+- 图标由 [Vitro](https://github.com/jhao941/Vitro) 设计液态玻璃效果后导出
+
+## ❓ 常见问题
+
+**1. 报错 `repository doesn't have a remote named 'origin'`？**
+
+先在云端环境状态区选择「关联现有仓库 origin」。如果目标仓库尚未创建，可以点「一键新建空白仓库」。也可以在已初始化的本地 Git 仓库中手动关联已有远端。
+
+```bash
+git remote add origin https://github.com/你的用户名/你的仓库名.git
+```
+
+执行前可用 `git remote -v` 核对地址。若已有 `origin`，请先确认仓库归属，避免把代码推到错误的位置。
+
+**2. 点「云端双端打包」提示「操作未完成，请检查 GitHub 上的标签和工作流状态」？**
+
+常见原因：目标标签已经存在、工作区不干净、当前分支还没推送、远端有新提交，或本地还没提交到 `origin`。先把代码同步再试；标签已存在就递增版本号，不要删标签重打。
+
+**3. 上传代码时提示远端有新提交？**
+
+应用会拦截并提示先同步，不会自动合并。先在本地拉取处理好，再回到应用重新上传。
+
+**4. 模拟预演通过，但正式发布报 `failed to upload ... Unexpected error`？**
+
+最常见的原因有三个：
+- **产物未暂存成功**：检查含空格的文件名是否已生成无空格副本。可点击「重试暂存」，成功后重新保存配置。
+- **GitHub 仓库为空**：确认准备操作已在远程默认分支创建初始提交。
+- **残留草稿 Release**：到 GitHub Releases 检查同版本草稿和已有附件，确认是否需要补传，避免误删有效产物。
+更详细的 HTTP 错误码可在项目目录的 `out/jreleaser/trace.log` 末尾查看。
+
+**5. 校验阶段提示「配置缺少必填项」？**
+
+请确认「项目配置」里的 **项目标识、版权声明、作者、许可证、主页链接、文档链接** 均已填写并点击过保存，且 GitHub 仓库名中不含空格。
+
+**6. 点预演/发布报「未找到内置 JReleaser 可执行文件」？**
+
+开发模式下先运行 `npm run download:jreleaser` 确认 `src-tauri/resources/jreleaser/bin/jreleaser` 存在；打包版内引擎实际落点为 `Contents/Resources/resources/jreleaser/`，后端已兼容单/双层布局查找，重启 App 再试。
+
+**7. Token 检测返回 401？**
+
+请检查个人访问令牌是否过期、被撤销或粘贴不完整，确认没有误填 SSH 密钥。重新保存后点「测试连接」。若返回 403，请核对仓库授权、组织策略和工作流权限。
+
+**8. 上传安装包报 `SocketTimeoutException` / `Read timed out`？**
+
+大安装包在弱网下容易触发。先检查网络和代理设置，确认已有附件的上传状态后再重试。应用默认已把连接超时拉到 60 秒、读取超时拉到 300 秒。
+
+**9. 为什么上传完成后，代码同步仍显示「待上传」？**
+
+过滤掉的文件仍在本地。用 `git status --short` 区分未跟踪文件、已跟踪改动和暂存内容。把长期生成的产物加入项目的 `.gitignore`。如果文件已被跟踪，仅添加忽略规则还不够，请参照上面的上传说明停止跟踪。
+
+**10. 显示「已同步」，为什么仍提示分支未推送？**
+
+工作区干净只说明没有待提交的文件。本地可能还有未推送的提交。先点「上传代码」同步当前分支。若远端已有新提交，应用会停止上传，请先在本地完成同步并解决冲突。
+
+**11. Windows 已经成功，macOS 还在等待，为什么看不到草稿？**
+
+配套工作流需要两端成功后才创建草稿。打开 macOS 任务查看是否已分配运行器。如果 GitHub 提示运行器容量不足，任务可能仍在排队，延长编译超时无法增加可用机器。
+
+**12. 标签已经推送，如何重试失败的构建？**
+
+先到目标仓库的 Actions 页面，按标签和提交摘要找到对应运行。若构建失败，可以在 GitHub 上重新运行失败的任务。若已修改源码或工作流，请先上传改动并使用新的版本号。不要直接覆盖已发布的标签。
+
+## 📄 许可证
+
+MIT License。
