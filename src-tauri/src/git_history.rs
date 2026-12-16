@@ -71,15 +71,21 @@ impl Repo {
     }
 
     fn run(&self, args: &[&str]) -> Result<Output> {
+        static GIT_ENV_KEYS: std::sync::OnceLock<Vec<std::ffi::OsString>> =
+            std::sync::OnceLock::new();
+        let git_env_keys = GIT_ENV_KEYS.get_or_init(|| {
+            std::env::vars_os()
+                .filter_map(|(key, _)| {
+                    key.to_string_lossy()
+                        .to_ascii_uppercase()
+                        .starts_with("GIT_")
+                        .then_some(key)
+                })
+                .collect()
+        });
         let mut cmd = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("GIT_")
-            {
-                cmd.env_remove(key);
-            }
+        for key in git_env_keys {
+            cmd.env_remove(key);
         }
         cmd.current_dir(&self.0)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -162,17 +168,51 @@ impl Repo {
     }
 
     fn graph(&self, limit: usize) -> Result<Graph> {
-        let head = self.head()?;
-        let branch = self.branch()?;
-        let dirty = self.dirty()?;
+        let count = format!("--max-count={}", limit.clamp(1, 2000));
+        let (head_and_log, branch, dirty, refs) = std::thread::scope(|s| {
+            let head_log_handle = s.spawn(|| -> Result<(Option<String>, String)> {
+                let head = self.head()?;
+                // Enumerate only visible refs. --all would also traverse stash parents.
+                let mut args = vec![
+                    "log",
+                    "--no-show-signature",
+                    "--topo-order",
+                    "-z",
+                    "--format=%H%x00%P%x00%an%x00%at%x00%s",
+                    &count,
+                    "--branches",
+                    "--remotes",
+                    "--tags",
+                ];
+                if head.is_some() {
+                    args.push("HEAD");
+                }
+                let log = self.git(&args)?;
+                Ok((head, log))
+            });
+            let branch_handle = s.spawn(|| self.branch());
+            let dirty_handle = s.spawn(|| self.dirty());
+            let refs_handle = s.spawn(|| {
+                self.git(&[
+                    "for-each-ref",
+                    "--format=%(objectname) %(*objectname) %(refname)",
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ])
+            });
+            (
+                head_log_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                branch_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                dirty_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                refs_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
+            )
+        });
+        let (head, log) = head_and_log?;
+        let branch = branch?;
+        let dirty = dirty?;
+        let refs = refs?;
         let mut labels = HashMap::<&str, (Vec<String>, Vec<String>)>::new();
-        let refs = self.git(&[
-            "for-each-ref",
-            "--format=%(objectname) %(*objectname) %(refname)",
-            "refs/heads",
-            "refs/remotes",
-            "refs/tags",
-        ])?;
         for line in refs.lines() {
             let mut fields = line.split(' ');
             let (Some(id), Some(peeled), Some(name)) =
@@ -192,23 +232,6 @@ impl Repo {
                 branches.push(label.to_owned());
             }
         }
-        // Enumerate only visible refs. --all would also traverse stash parents.
-        let count = format!("--max-count={}", limit.clamp(1, 2000));
-        let mut args = vec![
-            "log",
-            "--no-show-signature",
-            "--topo-order",
-            "-z",
-            "--format=%H%x00%P%x00%an%x00%at%x00%s",
-            &count,
-            "--branches",
-            "--remotes",
-            "--tags",
-        ];
-        if head.is_some() {
-            args.push("HEAD");
-        }
-        let log = self.git(&args)?;
         let mut fields = log.split_terminator('\0');
         let mut commits = Vec::new();
         while let Some(hash) = fields.next() {
@@ -237,22 +260,37 @@ impl Repo {
     }
 
     fn files(&self, hash: &str) -> Result<Vec<Change>> {
-        self.validate(hash)?;
-        let parents = self.git(&["show", "-s", "--no-show-signature", "--format=%P", hash])?;
-        let mut args = vec![
-            "diff-tree",
-            "--root",
-            "-r",
-            "-M",
-            "--no-commit-id",
-            "--name-status",
-            "-z",
-        ];
-        if let Some(first) = parents.split_whitespace().next() {
-            args.push(first);
+        if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(error("invalid_commit"));
         }
-        args.extend([hash, "--"]);
-        let diff = self.git(&args)?;
+        let (kind, verified, diff) = std::thread::scope(|s| {
+            let kind_h = s.spawn(|| self.git(&["cat-file", "-t", hash]));
+            let verify_h = s.spawn(|| self.git(&["rev-parse", "--verify", hash]));
+            let diff_h = s.spawn(|| {
+                self.git(&[
+                    "log",
+                    "-1",
+                    "--no-show-signature",
+                    "-m",
+                    "--first-parent",
+                    "-M",
+                    "--format=",
+                    "--name-status",
+                    "-z",
+                    hash,
+                    "--",
+                ])
+            });
+            (
+                kind_h.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                verify_h.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                diff_h.join().unwrap_or_else(|_| Err(error("git_failed"))),
+            )
+        });
+        if kind.as_deref().ok() != Some("commit") || verified.as_deref().ok() != Some(hash) {
+            return Err(error("invalid_commit"));
+        }
+        let diff = diff?;
         let mut fields = diff.split_terminator('\0');
         let mut changes = Vec::new();
         while let Some(status) = fields.next() {

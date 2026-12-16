@@ -125,20 +125,32 @@ pub(crate) async fn origin(dir: &Path, owner: &str, repo: &str) -> Result<Origin
     if !dir.join(".git").try_exists().map_err(|_| ())? {
         return Ok(Origin::Absent);
     }
-    let remotes = run(command(dir, false).arg("remote")).await.ok_or(())?;
+    let mut cmd_remote = command(dir, false);
+    cmd_remote.arg("remote");
+    let mut cmd_config = command(dir, false);
+    cmd_config.args([
+        "config",
+        "-z",
+        "--get-regexp",
+        "^remote\\.origin\\.(url|pushurl)$",
+    ]);
+    let mut cmd_fetch = command(dir, false);
+    cmd_fetch.args(["remote", "get-url", "--all", "origin"]);
+    let mut cmd_push = command(dir, false);
+    cmd_push.args(["remote", "get-url", "--push", "--all", "origin"]);
+    let (remotes, raw, fetch_urls, push_urls) = tokio::join!(
+        run(&mut cmd_remote),
+        run(&mut cmd_config),
+        run(&mut cmd_fetch),
+        run(&mut cmd_push),
+    );
+    let remotes = remotes.ok_or(())?;
     if !remotes.split(|b| *b == b'\n').any(|name| name == b"origin") {
         return Ok(Origin::Absent);
     }
     // Check every configured URL (NUL-delimited, including embedded newlines),
     // then check the effective fetch and push destinations after Git rewrites.
-    let Some(raw) = run(command(dir, false).args([
-        "config",
-        "-z",
-        "--get-regexp",
-        "^remote\\.origin\\.(url|pushurl)$",
-    ]))
-    .await
-    else {
+    let Some(raw) = raw else {
         return Ok(Origin::Mismatch);
     };
     let mut fetch = false;
@@ -157,11 +169,8 @@ pub(crate) async fn origin(dir: &Path, owner: &str, repo: &str) -> Result<Origin
     if !fetch {
         return Ok(Origin::Mismatch);
     }
-    for args in [
-        &["remote", "get-url", "--all", "origin"][..],
-        &["remote", "get-url", "--push", "--all", "origin"],
-    ] {
-        let urls = run(command(dir, false).args(args)).await.ok_or(())?;
+    for urls in [fetch_urls, push_urls] {
+        let urls = urls.ok_or(())?;
         if urls.is_empty()
             || !std::str::from_utf8(&urls)
                 .is_ok_and(|s| s.lines().all(|url| matches_target(url, owner, repo)))

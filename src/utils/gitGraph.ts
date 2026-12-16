@@ -5,35 +5,79 @@ const x = (lane: number) => 12 + lane * 16
  * Keep unrelated lanes straight and reuse gaps only after their node. */
 export function layoutGraph(commits: readonly Node[]) {
   const lanes: (string | null)[] = []
+  const laneByHash = new Map<string, number>()
+  const straightCache: string[] = []
   let width = 24
+  function straightPath(i: number) {
+    let p = straightCache[i]
+    if (!p) {
+      p = `M${x(i)} 0V68`
+      straightCache[i] = p
+    }
+    return p
+  }
   function allocate(hash: string) {
-    const gap = lanes.indexOf(null)
-    const slot = gap < 0 ? lanes.length : gap
+    let slot = -1
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i] === null) {
+        slot = i
+        break
+      }
+    }
+    if (slot < 0) slot = lanes.length
     lanes[slot] = hash
-    width = Math.max(width, x(slot) + 12)
+    laneByHash.set(hash, slot)
+    const right = x(slot) + 12
+    if (right > width) width = right
     return slot
   }
-  const rows = commits.map(({ hash, parents }) => {
+  const rows = new Array<{ x: number; paths: string[] }>(commits.length)
+  for (let idx = 0; idx < commits.length; idx++) {
+    const { hash, parents } = commits[idx]
     const paths: string[] = []
-    const incoming = lanes.indexOf(hash)
+    const existing = laneByHash.get(hash)
+    const incoming = existing === undefined ? -1 : existing
     const lane = incoming < 0 ? allocate(hash) : incoming
     const center = x(lane)
-    lanes.forEach((ref, i) => {
-      if (ref && i !== lane) paths.push(`M${x(i)} 0V68`)
-    })
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i] !== null && i !== lane) paths.push(straightPath(i))
+    }
     if (incoming >= 0) paths.push(`M${center} 0V34`)
     lanes[lane] = null
-    for (const parent of new Set(parents)) {
-      let dest = lanes.indexOf(parent)
-      if (dest < 0) {
-        // Let the first new parent continue down the current column.
-        dest = lanes[lane] === null ? lane : allocate(parent)
+    laneByHash.delete(hash)
+    const pLen = parents.length
+    if (pLen === 1) {
+      const parent = parents[0]
+      let dest = laneByHash.get(parent)
+      if (dest === undefined) {
+        dest = lane
         lanes[dest] = parent
+        laneByHash.set(parent, dest)
       }
       paths.push(dest === lane ? `M${center} 34V68`
         : `M${center} 34C${center} 53 ${x(dest)} 49 ${x(dest)} 68`)
+    } else if (pLen > 1) {
+      const seen = new Set<string>()
+      for (let j = 0; j < pLen; j++) {
+        const parent = parents[j]
+        if (seen.has(parent)) continue
+        seen.add(parent)
+        let dest = laneByHash.get(parent)
+        if (dest === undefined) {
+          // Let the first new parent continue down the current column.
+          if (lanes[lane] === null) {
+            dest = lane
+            lanes[dest] = parent
+            laneByHash.set(parent, dest)
+          } else {
+            dest = allocate(parent)
+          }
+        }
+        paths.push(dest === lane ? `M${center} 34V68`
+          : `M${center} 34C${center} 53 ${x(dest)} 49 ${x(dest)} 68`)
+      }
     }
-    return { x: center, paths }
-  })
+    rows[idx] = { x: center, paths }
+  }
   return { width, rows }
 }

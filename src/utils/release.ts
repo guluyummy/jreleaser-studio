@@ -45,10 +45,37 @@ export async function stageBatch(files: string[], copy: (source: string) => Prom
 
 export function mergeArtifacts(current: ArtifactRecord[], additions: ArtifactRecord[]) {
   const merged = [...current]
+  const bySource = new Map<string, number>()
+  const byPath = new Map<string, number>()
+  for (let i = 0; i < merged.length; i++) {
+    const item = merged[i]
+    if (!bySource.has(item.source)) bySource.set(item.source, i)
+    if (!byPath.has(item.path)) byPath.set(item.path, i)
+  }
   for (const record of additions) {
-    const index = merged.findIndex(item => item.source === record.source || item.path === record.path)
-    if (index < 0) merged.push(record)
-    else if (record.error || record.source !== record.path) merged[index] = record
+    const sIdx = bySource.get(record.source)
+    const pIdx = byPath.get(record.path)
+    const index =
+      sIdx !== undefined && pIdx !== undefined
+        ? Math.min(sIdx, pIdx)
+        : (sIdx ?? pIdx ?? -1)
+    if (index < 0) {
+      const nextIdx = merged.length
+      merged.push(record)
+      if (!bySource.has(record.source)) bySource.set(record.source, nextIdx)
+      if (!byPath.has(record.path)) byPath.set(record.path, nextIdx)
+    } else if (record.error || record.source !== record.path) {
+      const prev = merged[index]
+      merged[index] = record
+      if (prev.source !== record.source && bySource.get(prev.source) === index) {
+        bySource.delete(prev.source)
+      }
+      if (prev.path !== record.path && byPath.get(prev.path) === index) {
+        byPath.delete(prev.path)
+      }
+      if (!bySource.has(record.source)) bySource.set(record.source, index)
+      if (!byPath.has(record.path)) byPath.set(record.path, index)
+    }
   }
   return merged
 }

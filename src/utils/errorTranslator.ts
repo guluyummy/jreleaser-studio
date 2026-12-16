@@ -219,9 +219,13 @@ const RULES: Rule[] = [
   },
 ]
 
+// 单次预过滤正则：覆盖所有规则必含的错误/异常关键词，正常信息日志（含 artifact/tag/sign/checksum）直接跳过 toLowerCase() 与规则遍历。
+const PREFILTER_RE =
+  /timeout|timed out|401|403|unauthorized|bad credentials|already exists|no artifacts|not found|not set|missing|empty|blank|required property|no such file or directory|cannot find|connection refused|unknownhostexception|network is unreachable|failed to connect|permission denied|access denied|fail|error|invalid|mismatch|password/i
+
 /** 翻译单行日志：命中返回诊断，未命中返回 `null`。locale 默认 zh。 */
 export function translateError(line: string, locale: ErrorLocale = 'zh'): ErrorDiagnostic | null {
-  if (!line || !line.trim()) return null
+  if (!line || !PREFILTER_RE.test(line)) return null
   const lower = line.toLowerCase()
   for (const rule of RULES) {
     if (rule.test(lower)) {
@@ -233,17 +237,15 @@ export function translateError(line: string, locale: ErrorLocale = 'zh'): ErrorD
 
 /** 翻译多行日志：按 id 去重（保留最后一次命中）、最多返回 `max` 条（默认 3）。locale 默认 zh。 */
 export function translateErrors(lines: string[], max = 3, locale: ErrorLocale = 'zh'): ErrorDiagnostic[] {
-  const byId = new Map<string, ErrorDiagnostic>()
-  const order: string[] = []
-  for (const line of lines) {
-    const diagnostic = translateError(line, locale)
-    if (!diagnostic) continue
-    if (byId.has(diagnostic.id)) {
-      order.splice(order.indexOf(diagnostic.id), 1)
-    }
-    byId.set(diagnostic.id, diagnostic)
-    order.push(diagnostic.id)
+  const seen = new Set<string>()
+  const collected: ErrorDiagnostic[] = []
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const diagnostic = translateError(lines[i], locale)
+    if (!diagnostic || seen.has(diagnostic.id)) continue
+    seen.add(diagnostic.id)
+    collected.push(diagnostic)
+    if (max > 0 && collected.length >= max) break
   }
-  const all = order.map((id) => byId.get(id)).filter((d): d is ErrorDiagnostic => Boolean(d))
-  return max > 0 ? all.slice(-max) : all
+  collected.reverse()
+  return collected
 }

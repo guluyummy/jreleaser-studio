@@ -382,12 +382,19 @@ function ProjectPage() {
   }
 
   const generatedYaml = useMemo(() => {
+    if (view !== 'yaml') return ''
     try {
       return dumpYaml(config)
     } catch {
       return ''
     }
-  }, [config])
+  }, [config, view])
+
+  const recordByPath = useMemo(() => {
+    const map = new Map<string, ArtifactRecord>()
+    for (const item of records) map.set(item.path, item)
+    return map
+  }, [records])
 
   const outsideArtifacts = useMemo(
     () => config.artifacts.filter((abs) => !relativeOrNull(config.projectDir, abs)),
@@ -687,7 +694,7 @@ function ProjectPage() {
               <ul className="artifact-list">
                 {config.artifacts.map((abs) => {
                   const rel = relativeOrNull(config.projectDir, abs)
-                  const record = records.find(item => item.path === abs)
+                  const record = recordByPath.get(abs)
                   const failed = record?.error || baseName(abs).includes(' ')
                   return (
                     <li key={abs} className="artifact-row">
@@ -877,13 +884,35 @@ function PipelinePage() {
   useEffect(() => {
     let cancelled = false
     let unlisten: (() => void) | undefined
+    let pending: LogEvent[] = []
+    let rafId: number | null = null
+    const flush = () => {
+      rafId = null
+      if (cancelled || !pending.length) return
+      const batch = pending
+      pending = []
+      setLogs((prev) => {
+        const combined = prev.length + batch.length <= 500
+          ? [...prev, ...batch]
+          : [...prev, ...batch].slice(-500)
+        return combined
+      })
+    }
     listen<LogEvent>('jreleaser-log', (event) => {
-      if (!cancelled) setLogs((prev) => [...prev.slice(-499), event.payload])
+      if (cancelled) return
+      pending.push(event.payload)
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush)
+      }
     }).then((u) => {
       if (cancelled) u()
       else unlisten = u
     }).catch(() => { /* 非桌面预览环境忽略事件监听 */ })
-    return () => { cancelled = true; unlisten?.() }
+    return () => {
+      cancelled = true
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      unlisten?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -1450,11 +1479,11 @@ function AppShell() {
     return tp.savedNotice(written)
   }
 
-  const shared: SharedState = {
+  const shared = useMemo<SharedState>(() => ({
     config, configExists, setConfigField, switchToProject, isDirty, saveConfig, verifyDisk,
     busy, setBusy, records, addArtifacts, staging: pending > 0, stagingFailed,
     isPublic, setPublic, draft, setDraft,
-  }
+  }), [config, configExists, isDirty, busy, loading, session, records, pending, stagingFailed, isPublic, draft, t])
 
   const [switcherOpen, setSwitcherOpen] = useState(false)
 

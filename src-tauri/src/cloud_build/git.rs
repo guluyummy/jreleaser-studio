@@ -92,50 +92,47 @@ pub(super) async fn inspect(
     tag: &str,
     confirmed: Option<&str>,
 ) -> BuildResult<Local> {
-    if !dir.join(".git").exists()
-        || read(
-            dir,
-            &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
-        )
-        .await
-        .as_deref()
-            != Ok("true")
-    {
+    if !dir.join(".git").exists() {
         return Err("invalid_project");
     }
-    match origin(dir, owner, repo).await.map_err(|_| "git_failed")? {
+    let tag_ref = format!("refs/tags/{tag}");
+    let (inside_res, origin_res, branch_res, head_res, status_res, tag_res) = tokio::join!(
+        read(dir, &["rev-parse", "--is-inside-work-tree", "--show-prefix"]),
+        origin(dir, owner, repo),
+        read(dir, &["symbolic-ref", "-q", "HEAD"]),
+        read(dir, &["rev-parse", "--verify", "HEAD^{commit}"]),
+        read(
+            dir,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+        ),
+        ensure_absent(dir, &tag_ref),
+    );
+    if inside_res.as_deref() != Ok("true") {
+        return Err("invalid_project");
+    }
+    match origin_res.map_err(|_| "git_failed")? {
         Origin::Absent => return Err("origin_missing"),
         Origin::Mismatch => return Err("origin_mismatch"),
         Origin::Matches => (),
     }
-    let branch = read(dir, &["symbolic-ref", "-q", "HEAD"])
-        .await
-        .map_err(|_| "detached")?;
+    let branch = branch_res.map_err(|_| "detached")?;
     if !branch.starts_with("refs/heads/") {
         return Err("detached");
     }
-    let head_sha = read(dir, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .await
-        .map_err(|_| "unpushed")?;
+    let head_sha = head_res.map_err(|_| "unpushed")?;
     if confirmed.is_some_and(|sha| sha != head_sha) {
         return Err("head_changed");
     }
     let workflow = workflow(dir, &head_sha).await?;
-    if !read(
-        dir,
-        &[
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )
-    .await?
-    .is_empty()
-    {
+    if !status_res?.is_empty() {
         return Err("dirty");
     }
-    ensure_absent(dir, &format!("refs/tags/{tag}")).await?;
+    tag_res?;
     Ok(Local {
         branch,
         build: CloudBuild {

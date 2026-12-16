@@ -72,17 +72,17 @@ async fn execute(
     let token = token.trim().to_owned();
     let remote = remote_https_url(owner, repo);
 
-    // 1) 本地体检：origin 必须对应目标仓库。
-    match crate::repo_setup::git::origin(&dir, owner, repo)
-        .await
-        .map_err(|_| "git_failed")?
-    {
+    // 1) 本地体检：origin 必须对应目标仓库，分支必须未分离（并行执行，保持错误优先级）。
+    let (origin_res, branch_res) = tokio::join!(
+        crate::repo_setup::git::origin(&dir, owner, repo),
+        git::current_branch(&dir),
+    );
+    match origin_res.map_err(|_| "git_failed")? {
         Origin::Absent => return Err("origin_missing"),
         Origin::Mismatch => return Err("origin_mismatch"),
         Origin::Matches => (),
     }
-    // 2) 分支必须未分离。
-    let branch = git::current_branch(&dir).await?;
+    let branch = branch_res?;
     // 3) 提交前的远端体检：远端有还没拉的新提交就拦截（behind/diverged），
     //    此时本地尚未做任何改动，直接提示用户先同步。
     match git::fetch_sync_state(&dir, &branch, &remote, &token).await? {
@@ -115,6 +115,7 @@ pub async fn check_upload_code(
     project_dir: String,
     owner: String,
     repo: String,
+    include_ignored: Option<bool>,
 ) -> Result<UploadCodeResult, String> {
     use crate::repo_setup::{git::Origin, validate_owner_repo};
     let (owner, repo) = (owner.trim().to_string(), repo.trim().to_string());
@@ -127,19 +128,21 @@ pub async fn check_upload_code(
     if !dir.join(".git").exists() {
         return Err("invalid_project".to_string());
     }
-    match crate::repo_setup::git::origin(&dir, &owner, &repo)
-        .await
-        .map_err(|_| "git_failed".to_string())?
-    {
+    let want_ignored = include_ignored.unwrap_or(true);
+    let (origin_res, branch_res, status_res, head_res) = tokio::join!(
+        crate::repo_setup::git::origin(&dir, &owner, &repo),
+        git::current_branch(&dir),
+        git::upload_preview(&dir, want_ignored),
+        git::head_sha(&dir),
+    );
+    match origin_res.map_err(|_| "git_failed".to_string())? {
         Origin::Absent => return Err("origin_missing".to_string()),
         Origin::Mismatch => return Err("origin_mismatch".to_string()),
         Origin::Matches => (),
     }
-    let branch = git::current_branch(&dir).await.map_err(String::from)?;
-    let status = git::upload_preview(&dir)
-        .await
-        .map_err(String::from)?;
-    let head = git::head_sha(&dir).await.map_err(String::from)?;
+    let branch = branch_res.map_err(String::from)?;
+    let status = status_res.map_err(String::from)?;
+    let head = head_res.map_err(String::from)?;
     Ok(UploadCodeResult {
         status: if status.clean {
             "clean".to_string()

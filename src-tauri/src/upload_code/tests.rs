@@ -277,7 +277,12 @@ async fn filtered_upload_preserves_staging_and_pushes_only_source() {
         .set_len(50 * 1024 * 1024)
         .unwrap();
     fs::write(p.join("source.txt"), "source").unwrap();
-    let preview = check_upload_code(p.to_str().unwrap().into(), "Owner".into(), "repo".into())
+    let preview = check_upload_code(
+        p.to_str().unwrap().into(),
+        "Owner".into(),
+        "repo".into(),
+        None,
+    )
         .await
         .unwrap();
     let mut files = preview.excluded_files;
@@ -323,7 +328,7 @@ async fn cached_removal_survives_and_opt_out_respects_gitignore() {
     run(p, &["rm", "--cached", "--", "old build.dmg"]);
     fs::write(p.join("new.zip"), "archive").unwrap();
     assert_eq!(
-        git::upload_preview(p).await.unwrap().ignored,
+        git::upload_preview(p, true).await.unwrap().ignored,
         ["old build.dmg"]
     );
     assert!(git::commit_all(p, "cleanup", true, true).await.unwrap());

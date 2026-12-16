@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { GitBranch, RefreshCw, Tag, X } from 'lucide-react'
 import { useI18n, type Dictionary } from '../i18n'
@@ -35,8 +35,8 @@ function ErrorNotice({ error }: { error: Failure }) {
   return <p role="alert" className="gh-error">{Object.hasOwn(h.errors, error.code) ? h.errors[error.code] : h.errors.git_failed}</p>
 }
 
-function graph(projectDir: string) {
-  return invoke<Graph>('get_git_graph', { projectDir, limit: 100 })
+function graph(projectDir: string, limit = 100) {
+  return invoke<Graph>('get_git_graph', { projectDir, limit })
 }
 
 function relativeTime(timestamp: number, format: Intl.RelativeTimeFormat) {
@@ -47,18 +47,26 @@ function relativeTime(timestamp: number, format: Intl.RelativeTimeFormat) {
   return format.format(Math.trunc(seconds), 'second')
 }
 
-function Files({ projectDir, commit, close }: Pick<Props, 'projectDir'> & { commit: Commit; close: () => void }) {
+function Files({ projectDir, commit, cache, close }: Pick<Props, 'projectDir'> & { commit: Commit; cache: Map<string, Change[]>; close: () => void }) {
   const { t: { history: h } } = useI18n()
-  const [files, setFiles] = useState<Change[]>()
+  const [files, setFiles] = useState<Change[] | undefined>(() => cache.get(commit.hash))
   const [error, setError] = useState<Failure>()
   useEffect(() => {
+    const cached = cache.get(commit.hash)
+    if (cached) {
+      setFiles(cached)
+      return
+    }
     let current = true
     invoke<Change[]>('get_commit_files', { projectDir, hash: commit.hash }).then(
-      data => { if (current) setFiles(data) },
+      data => {
+        cache.set(commit.hash, data)
+        if (current) setFiles(data)
+      },
       reason => { if (current) setError(failure(reason)) },
     )
     return () => { current = false }
-  }, [projectDir, commit.hash])
+  }, [projectDir, commit.hash, cache])
   return <section className="gh-files" aria-live="polite">
     <div className="gh-bar"><strong>{h.files} · {commit.hash.slice(0, 8)} {files && `(${files.length})`}</strong>
       <button className="btn btn-ghost" onClick={close} aria-label={h.close}><X size={15} /></button>
@@ -89,7 +97,7 @@ function RollbackDialog({ projectDir, busy, target, source, close, run }: Dialog
     const node = dialog.current!
     node.showModal()
     let current = true
-    graph(projectDir).then(fresh => {
+    graph(projectDir, 1).then(fresh => {
       if (!current) return
       if (!fresh.head) setError({ code: 'empty' })
       else if (!fresh.branch) setError({ code: 'detached' })
@@ -139,6 +147,51 @@ export function GitHistory(props: Props) {
   return props.projectDir ? <History key={props.projectDir} {...props} /> : <p>{t.history.choose}</p>
 }
 
+type CommitRowProps = {
+  commit: Commit
+  x: number
+  paths: string[]
+  width: number
+  head: boolean
+  expanded: boolean
+  busy: boolean
+  canRollback: boolean
+  locale: string
+  format: Intl.RelativeTimeFormat
+  rollbackLabel: string
+  onToggle: (commit: Commit) => void
+  onRollback: (commit: Commit) => void
+}
+
+const CommitRow = memo(function CommitRow({
+  commit, x, paths, width, head, expanded, busy, canRollback, locale, format, rollbackLabel, onToggle, onRollback,
+}: CommitRowProps) {
+  const title = useMemo(() => commit.message.split('\n')[0], [commit.message])
+  const fullDate = useMemo(() => new Date(commit.date * 1000).toLocaleString(locale), [commit.date, locale])
+  const relDate = useMemo(() => relativeTime(commit.date, format), [commit.date, format])
+  return <div className="gh-row" data-head={head} data-selected={expanded}>
+    <button className="gh-node" disabled={busy} aria-expanded={expanded} onClick={() => onToggle(commit)}>
+      <svg width={width} height={68} viewBox={`0 0 ${width} 68`} aria-hidden="true">
+        {paths.map((path, i) => <path key={i} d={path} stroke="var(--text-3)" strokeWidth={1.5} fill="none" />)}
+        <circle cx={x} cy={34} r={head ? 6 : 4} fill={head ? 'var(--success)' : 'var(--text)'} stroke="var(--panel)" strokeWidth={2} />
+      </svg>
+      <span className="gh-body">
+        <span className="gh-title"><span title={commit.message}>{title}</span>
+          {head && <b>HEAD</b>}
+          {(commit.branches.length > 0 || commit.tags.length > 0) && <span className="gh-refs" title={[...commit.branches, ...commit.tags].join(' · ')}>
+            {commit.branches.map(ref => <span key={ref}><GitBranch size={11} />{ref}</span>)}
+            {commit.tags.map(ref => <span key={ref}><Tag size={11} />{ref}</span>)}
+          </span>}
+        </span>
+        <span className="gh-meta"><code title={commit.hash}>{commit.hash.slice(0, 8)}</code><span>{commit.author}</span>
+          <time title={fullDate}>{relDate}</time>
+        </span>
+      </span>
+    </button>
+    <button className="btn btn-ghost" disabled={!canRollback} onClick={() => onRollback(commit)}>{rollbackLabel}</button>
+  </div>
+})
+
 function History({ projectDir, busy, setBusy, onRolledBack }: Props) {
   const { t: { history: h }, locale } = useI18n()
   const [revision, setRevision] = useState(0)
@@ -147,12 +200,16 @@ function History({ projectDir, busy, setBusy, onRolledBack }: Props) {
   const [selected, select] = useState<Commit>()
   const [target, setTarget] = useState<Commit>()
   const [outcome, setOutcome] = useState<Result | Failure>()
+  const filesCacheRef = useRef(new Map<string, Change[]>())
   const running = useRef(false)
   const mounted = useRef(false)
   const format = useMemo(() => new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }), [locale])
   const layout = useMemo<{ width: number; rows: { x: number; paths: string[] }[] }>(
     () => layoutGraph(data?.commits ?? []), [data],
   )
+  const onToggle = useCallback((commit: Commit) => {
+    select(prev => (prev?.hash === commit.hash ? undefined : commit))
+  }, [])
   useEffect(() => {
     mounted.current = true
     let current = true
@@ -164,6 +221,7 @@ function History({ projectDir, busy, setBusy, onRolledBack }: Props) {
   }, [projectDir, revision])
 
   function refresh() {
+    filesCacheRef.current.clear()
     select(undefined)
     setData(undefined)
     setError(undefined)
@@ -210,30 +268,25 @@ function History({ projectDir, busy, setBusy, onRolledBack }: Props) {
           const { x, paths } = layout.rows[index]
           const head = commit.hash === data.head
           const expanded = selected?.hash === commit.hash
-          return <div key={commit.hash} className="gh-row" data-head={head} data-selected={expanded}>
-            <button className="gh-node" disabled={busy} aria-expanded={expanded} onClick={() => select(expanded ? undefined : commit)}>
-              <svg width={layout.width} height={68} viewBox={`0 0 ${layout.width} 68`} aria-hidden="true">
-                {paths.map((path, i) => <path key={i} d={path} stroke="var(--text-3)" strokeWidth={1.5} fill="none" />)}
-                <circle cx={x} cy={34} r={head ? 6 : 4} fill={head ? 'var(--success)' : 'var(--text)'} stroke="var(--panel)" strokeWidth={2} />
-              </svg>
-              <span className="gh-body">
-                <span className="gh-title"><span title={commit.message}>{commit.message.split('\n')[0]}</span>
-                  {head && <b>HEAD</b>}
-                  {(commit.branches.length > 0 || commit.tags.length > 0) && <span className="gh-refs" title={[...commit.branches, ...commit.tags].join(' · ')}>
-                    {commit.branches.map(ref => <span key={ref}><GitBranch size={11} />{ref}</span>)}
-                    {commit.tags.map(ref => <span key={ref}><Tag size={11} />{ref}</span>)}
-                  </span>}
-                </span>
-                <span className="gh-meta"><code title={commit.hash}>{commit.hash.slice(0, 8)}</code><span>{commit.author}</span>
-                  <time title={new Date(commit.date * 1000).toLocaleString(locale)}>{relativeTime(commit.date, format)}</time>
-                </span>
-              </span>
-            </button>
-            <button className="btn btn-ghost" disabled={busy || head || !data.branch || !data.head} onClick={() => setTarget(commit)}>{h.rollback}</button>
-          </div>
+          return <CommitRow
+            key={commit.hash}
+            commit={commit}
+            x={x}
+            paths={paths}
+            width={layout.width}
+            head={head}
+            expanded={expanded}
+            busy={busy}
+            canRollback={!busy && !head && Boolean(data.branch) && Boolean(data.head)}
+            locale={locale}
+            format={format}
+            rollbackLabel={h.rollback}
+            onToggle={onToggle}
+            onRollback={setTarget}
+          />
         })}
       </div>
-      {selected && <Files key={selected.hash} projectDir={projectDir} commit={selected} close={() => select(undefined)} />}
+      {selected && <Files key={selected.hash} projectDir={projectDir} commit={selected} cache={filesCacheRef.current} close={() => select(undefined)} />}
       {target && <RollbackDialog projectDir={projectDir} source={data} target={target} busy={busy} close={() => setTarget(undefined)} run={run} />}
     </>}
   </div>

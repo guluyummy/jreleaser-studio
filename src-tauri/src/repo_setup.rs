@@ -394,8 +394,17 @@ pub async fn stage_artifact_with_clean_name(
     project_dir: String,
     source_path: String,
 ) -> Result<StageResult, String> {
-    use std::io::ErrorKind;
-    use tokio::fs;
+    tokio::task::spawn_blocking(move || stage_artifact_blocking(project_dir, source_path))
+        .await
+        .map_err(|_| "staging_failed".to_string())?
+}
+
+fn stage_artifact_blocking(
+    project_dir: String,
+    source_path: String,
+) -> Result<StageResult, String> {
+    use std::fs;
+    use std::io::{ErrorKind, Read, Write};
     let dir_path = Path::new(&project_dir);
     if !dir_path.is_dir() {
         return Err("invalid_project".into());
@@ -417,25 +426,21 @@ pub async fn stage_artifact_with_clean_name(
             was_renamed: false,
         });
     }
-    let root = fs::canonicalize(dir_path)
-        .await
-        .map_err(|_| "invalid_project")?;
+    let root = fs::canonicalize(dir_path).map_err(|_| "invalid_project")?;
     let mut folder = dir_path.to_path_buf();
     for part in ["out", STAGING_DIR] {
         folder.push(part);
-        if let Err(e) = fs::create_dir(&folder).await {
+        if let Err(e) = fs::create_dir(&folder) {
             if e.kind() != ErrorKind::AlreadyExists {
                 return Err("staging_failed".into());
             }
         }
-        let real = fs::canonicalize(&folder)
-            .await
-            .map_err(|_| "staging_failed")?;
+        let real = fs::canonicalize(&folder).map_err(|_| "staging_failed")?;
         if !real.starts_with(&root) || real == root {
             return Err("unsafe_path".into());
         }
     }
-    let mut input = fs::File::open(source).await.map_err(|_| "staging_failed")?;
+    let mut input = fs::File::open(source).map_err(|_| "staging_failed")?;
     let split = if cleaned_name.to_ascii_lowercase().ends_with(".tar.gz") {
         cleaned_name.len() - 7
     } else {
@@ -454,7 +459,6 @@ pub async fn stage_artifact_with_clean_name(
             .write(true)
             .create_new(true)
             .open(&staged)
-            .await
         {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -463,11 +467,22 @@ pub async fn stage_artifact_with_clean_name(
             }
             Err(_) => return Err("staging_failed".into()),
         };
-        use tokio::io::AsyncWriteExt;
-        let copied = tokio::io::copy(&mut input, &mut output).await;
-        if copied.is_err() || output.flush().await.is_err() {
+        // 1 MiB 流式缓冲复制：单次 spawn_blocking 内完成，避免 tokio::io::copy 默认 8 KiB
+        // 分块导致大体积安装包（数十至数百 MB）产生上万次线程池调度。
+        let mut buf = vec![0u8; 1024 * 1024];
+        let copy_res = (|| -> std::io::Result<()> {
+            loop {
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                output.write_all(&buf[..n])?;
+            }
+            output.flush()
+        })();
+        if copy_res.is_err() {
             drop(output);
-            let _ = fs::remove_file(&staged).await;
+            let _ = fs::remove_file(&staged);
             return Err("staging_failed".into());
         }
         return Ok(StageResult {

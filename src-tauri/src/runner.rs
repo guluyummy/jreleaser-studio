@@ -71,12 +71,20 @@ static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// 需要识别的流水线阶段关键词（不区分大小写匹配）。
 const STAGE_KEYWORDS: &[&str] = &["checksum", "sign", "release", "package", "announce"];
 
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    if needle.len() > h.len() {
+        return false;
+    }
+    h.windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 fn detect_stage(line: &str) -> Option<String> {
-    let lower = line.to_ascii_lowercase();
     STAGE_KEYWORDS
         .iter()
-        .find(|kw| lower.contains(**kw))
-        .map(|kw| kw.to_string())
+        .find(|kw| contains_ascii_ignore_case(line, kw.as_bytes()))
+        .map(|kw| (*kw).to_string())
 }
 
 fn now_ms() -> u128 {
@@ -185,8 +193,17 @@ fn ensure_executable(path: &Path) {
     }
 }
 
-/// 定位内置 JReleaser 可执行文件（候选生成见 `engine_candidates`）。
+/// 定位内置 JReleaser 可执行文件（候选生成见 `engine_candidates`），命中后缓存路径。
 fn resolve_engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    static CACHED_ENGINE: Mutex<Option<PathBuf>> = Mutex::new(None);
+    if let Ok(guard) = CACHED_ENGINE.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.is_file() {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
     let resource_dir = app.path().resource_dir().ok();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cwd = std::env::current_dir().ok();
@@ -197,6 +214,9 @@ fn resolve_engine<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Stri
         .find(|p| p.is_file())
         .ok_or_else(|| "未找到内置 JReleaser 可执行文件（bin/jreleaser[.exe|.bat]）".to_string())?;
     ensure_executable(&found);
+    if let Ok(mut guard) = CACHED_ENGINE.lock() {
+        *guard = Some(found.clone());
+    }
     Ok(found)
 }
 
@@ -428,7 +448,7 @@ pub async fn run_release(
                 return Err(format!("等待 JReleaser 进程失败: {e}"));
             }
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     };
     let _ = stdout_task.await;
     let _ = stderr_task.await;

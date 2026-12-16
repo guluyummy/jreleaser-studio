@@ -81,7 +81,7 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy }
       setSnapshot(previous => ({ tree: previous.tree, checking: true }))
       let tree: UploadPreview | undefined
       try {
-        tree = await invoke<UploadPreview>('check_upload_code', args)
+        tree = await invoke<UploadPreview>('check_upload_code', { ...args, includeIgnored: false })
         if (!active) return
         setSnapshot({ tree, checking: true })
         if (ready && !run && !repoError) await invoke('check_cloud_build_ready', { ...args, version })

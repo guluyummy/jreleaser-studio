@@ -39,16 +39,26 @@ fn config_path(project_dir: &str) -> Result<PathBuf, String> {
 /// - 文件不存在时返回 `Ok(None)`（视为新项目，不报错）；
 /// - 存在但不是普通文件、或超过大小上限时返回错误。
 #[tauri::command]
-pub fn read_project_config(project_dir: String) -> Result<Option<String>, String> {
-    let path = config_path(&project_dir)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    if !path.is_file() {
+pub async fn read_project_config(project_dir: String) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || read_project_config_sync(&project_dir))
+        .await
+        .map_err(|e| format!("读取配置文件失败: {e}"))?
+}
+
+fn read_project_config_sync(project_dir: &str) -> Result<Option<String>, String> {
+    use std::io::{ErrorKind, Read};
+    let path = config_path(project_dir)?;
+    let mut file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("读取配置文件失败: {e}")),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("读取配置文件信息失败: {e}"))?;
+    if !metadata.is_file() {
         return Err(format!("配置文件不是普通文件: {}", path.display()));
     }
-    let metadata = std::fs::metadata(&path)
-        .map_err(|e| format!("读取配置文件信息失败: {e}"))?;
     if metadata.len() > MAX_READ_BYTES {
         return Err(format!(
             "配置文件过大（{} 字节），上限 {} 字节",
@@ -56,7 +66,8 @@ pub fn read_project_config(project_dir: String) -> Result<Option<String>, String
             MAX_READ_BYTES
         ));
     }
-    let content = std::fs::read_to_string(&path)
+    let mut content = String::with_capacity(metadata.len() as usize);
+    file.read_to_string(&mut content)
         .map_err(|e| format!("读取配置文件失败: {e}"))?;
     Ok(Some(content))
 }
@@ -66,7 +77,13 @@ pub fn read_project_config(project_dir: String) -> Result<Option<String>, String
 /// 覆盖已有文件由前端在调用前二次确认；写入失败（权限等）原样报错。
 /// 采用“同目录临时文件 + 重命名”避免写一半留下损坏配置（同卷 rename 为原子操作）。
 #[tauri::command]
-pub fn write_project_config(project_dir: String, content: String) -> Result<String, String> {
+pub async fn write_project_config(project_dir: String, content: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || write_project_config_sync(&project_dir, &content))
+        .await
+        .map_err(|e| format!("写入配置文件失败: {e}"))?
+}
+
+fn write_project_config_sync(project_dir: &str, content: &str) -> Result<String, String> {
     if content.len() > MAX_WRITE_BYTES {
         return Err(format!(
             "配置内容过大（{} 字节），上限 {} 字节",
@@ -74,9 +91,9 @@ pub fn write_project_config(project_dir: String, content: String) -> Result<Stri
             MAX_WRITE_BYTES
         ));
     }
-    let path = config_path(&project_dir)?;
+    let path = config_path(project_dir)?;
     let tmp_path = path.with_extension("yml.tmp");
-    std::fs::write(&tmp_path, &content)
+    std::fs::write(&tmp_path, content)
         .map_err(|e| format!("写入配置文件失败: {e}"))?;
     // Windows 上 rename 不能覆盖已存在目标：先删目标再重试一次。
     if std::fs::rename(&tmp_path, &path).is_err() {
@@ -122,14 +139,16 @@ fn scan_file(project_dir: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 fn read_scan_file(project_dir: &Path, relative: &str) -> Option<String> {
+    use std::io::Read;
     let path = scan_file(project_dir, relative)?;
-    if !path.is_file() {
+    let mut file = std::fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SCAN_BYTES {
         return None;
     }
-    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > MAX_SCAN_BYTES {
-        return None;
-    }
-    std::fs::read_to_string(&path).ok()
+    let mut buf = String::with_capacity(meta.len() as usize);
+    file.read_to_string(&mut buf).ok()?;
+    Some(buf)
 }
 
 /// 从 GitHub 远端 url 提取 `(owner, repo)`。支持 https 与 ssh 两种写法：
@@ -238,12 +257,18 @@ fn parse_cargo_package(content: &str) -> (Option<String>, Option<String>) {
 /// `Cargo.toml`。目录本身为空/不存在时报错；任一文件不存在或解析失败仅该
 /// 来源字段为空，不阻断整体（前端另有 try/catch 兜底）。
 #[tauri::command]
-pub fn scan_project_info(project_dir: String) -> Result<ScanProjectInfo, String> {
-    let dir = project_dir.trim().to_string();
+pub async fn scan_project_info(project_dir: String) -> Result<ScanProjectInfo, String> {
+    tokio::task::spawn_blocking(move || scan_project_info_sync(&project_dir))
+        .await
+        .map_err(|e| format!("扫描项目信息失败: {e}"))?
+}
+
+fn scan_project_info_sync(project_dir: &str) -> Result<ScanProjectInfo, String> {
+    let dir = project_dir.trim();
     if dir.is_empty() {
         return Err("项目目录不能为空".to_string());
     }
-    let dir_path = Path::new(&dir);
+    let dir_path = Path::new(dir);
     if !dir_path.is_dir() {
         return Err(format!("项目目录不存在或不是目录: {dir}"));
     }

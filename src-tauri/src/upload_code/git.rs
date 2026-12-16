@@ -116,24 +116,30 @@ async fn worktree_status(dir: &Path) -> UploadResult<WorktreeStatus> {
     })
 }
 
-pub(super) async fn upload_preview(dir: &Path) -> UploadResult<WorktreeStatus> {
-    let mut status = worktree_status(dir).await?;
-    let ignored = read(
-        dir,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            ":(icase)*.dmg",
-            ":(icase)*.exe",
-            ":(icase)*.msi",
-            ":(icase)*.zip",
-        ],
-    )
-    .await?;
+pub(super) async fn upload_preview(dir: &Path, include_ignored: bool) -> UploadResult<WorktreeStatus> {
+    if !include_ignored {
+        return worktree_status(dir).await;
+    }
+    let (status_res, ignored_res) = tokio::join!(
+        worktree_status(dir),
+        read(
+            dir,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                ":(icase)*.dmg",
+                ":(icase)*.exe",
+                ":(icase)*.msi",
+                ":(icase)*.zip",
+            ],
+        )
+    );
+    let mut status = status_res?;
+    let ignored = ignored_res?;
     status.ignored = ignored.split_terminator('\0').map(str::to_owned).collect();
     Ok(status)
 }
@@ -163,6 +169,8 @@ async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> Upload
         ],
     )
     .await?;
+    let excluded_set: std::collections::HashSet<&str> =
+        excluded.iter().map(String::as_str).collect();
     let mut fields = raw.split_terminator('\0');
     let mut updates = String::new();
     let mut blobs = String::new();
@@ -173,11 +181,12 @@ async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> Upload
             return Err("git_failed");
         };
         if *change != "D" {
-            if artifact(path) || excluded.iter().any(|s| s == path) {
+            if artifact(path) || excluded_set.contains(path) {
                 continue;
             }
             if *mode != "160000" {
-                blobs.push_str(&format!("{oid}\n"));
+                blobs.push_str(oid);
+                blobs.push('\n');
             }
         }
         updates.push_str(&format!("{mode} {oid}\t{path}\0"));
@@ -329,8 +338,9 @@ pub(super) async fn fetch_sync_state(
     remote: &str,
     token: &str,
 ) -> UploadResult<SyncState> {
-    let head = head_sha(dir).await?;
-    let fetched = fetch(dir, branch, remote, token).await?;
+    let (head_res, fetched_res) = tokio::join!(head_sha(dir), fetch(dir, branch, remote, token));
+    let head = head_res?;
+    let fetched = fetched_res?;
     let Some(remote_sha) = fetched else {
         return Ok(SyncState::NoRemote);
     };
@@ -341,10 +351,14 @@ pub(super) async fn fetch_sync_state(
     if local_sha == remote_sha {
         return Ok(SyncState::InSync);
     }
-    if is_ancestor(dir, &remote_sha, &local_sha).await? {
+    let (remote_anc, local_anc) = tokio::join!(
+        is_ancestor(dir, &remote_sha, &local_sha),
+        is_ancestor(dir, &local_sha, &remote_sha),
+    );
+    if remote_anc? {
         return Ok(SyncState::InSync);
     }
-    if is_ancestor(dir, &local_sha, &remote_sha).await? {
+    if local_anc? {
         return Ok(SyncState::Behind);
     }
     Ok(SyncState::Diverged)
