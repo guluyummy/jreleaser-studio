@@ -48,7 +48,7 @@ fn add_workflows(path: &Path, files: &[&str]) {
 }
 
 async fn inspect(path: &Path) -> BuildResult<git::Local> {
-    git::inspect(path, "owner", "repo", "v1", None).await
+    git::inspect(path, "owner", "repo", "v1", None, None).await
 }
 
 async fn fixture() -> (
@@ -80,9 +80,11 @@ async fn check_is_read_only_and_trigger_accepts_optional_confirmation() {
             "owner",
             "repo",
             "v1",
+            None,
             operation,
             bare.path().to_str().unwrap().to_owned(),
             || Ok(Some("test-only".into())),
+            async |_, _| panic!("unexpected dispatch"),
         )
     };
     let preview = execute(Operation::Check).await.unwrap();
@@ -98,6 +100,98 @@ async fn check_is_read_only_and_trigger_accepts_optional_confirmation() {
     assert_eq!(result.head_sha, preview.head_sha);
     for path in [dir.path(), bare.path()] {
         assert_eq!(run(path, &["rev-parse", "v1"]), preview.head_sha);
+    }
+}
+
+#[tokio::test]
+async fn dispatch_checks_pushed_branch_and_ignores_existing_tags() {
+    let (dir, bare, remote, _) = fixture().await;
+    let p = dir.path();
+    let inspect_single = || git::inspect(p, "owner", "repo", "v1", Some("windows"), None);
+    assert_eq!(inspect_single().await.err(), Some("dispatch_unsupported"));
+    fs::remove_file(workflow_file(p)).unwrap();
+    generate_workflow_template(p.to_str().unwrap()).unwrap();
+    let source = fs::read_to_string(workflow_file(p)).unwrap();
+    for key in ["request_id:", "target:", "version:", "run-name:", "if:"] {
+        assert_eq!(
+            dispatch::validate(&source.replace(key, "# disabled:")),
+            Err("dispatch_unsupported")
+        );
+    }
+    run(p, &["switch", "-c", "feature/build"]);
+    run(p, &["commit", "-am", "dispatch"]);
+    run(p, &["tag", "v1", "HEAD~"]);
+    let local = inspect_single().await.unwrap();
+    assert_eq!(remote.check(&local).await, Err("unpushed"));
+    let url = bare.path().to_str().unwrap();
+    run(p, &["push", url, "feature/build", "v1"]);
+    let preview = execute_with_remote(
+        p,
+        "owner",
+        "repo",
+        "v1",
+        Some("windows"),
+        Operation::Check,
+        url.into(),
+        || Ok(Some("test-only".into())),
+        async |_, _| panic!("preview must not dispatch"),
+    )
+    .await
+    .unwrap();
+    assert!(preview.request_id.is_none());
+    let mut sent = None;
+    let triggered = execute_with_remote(
+        p,
+        "owner",
+        "repo",
+        "v1",
+        Some("windows"),
+        Operation::Trigger(Some(&preview.head_sha)),
+        url.into(),
+        || Ok(Some("test-only".into())),
+        async |request, _| {
+            sent = Some(request.id.clone());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    let value = serde_json::to_value(triggered).unwrap();
+    assert_eq!(value["requestId"], sent.unwrap());
+    assert_eq!(value["branch"], "feature/build");
+    assert_eq!(value["target"], "windows");
+    let request = dispatch::Request::new("owner", "repo", &preview, "windows");
+    assert_ne!(
+        request.id,
+        dispatch::Request::new("owner", "repo", &preview, "windows").id
+    );
+    assert_eq!(
+        request.url,
+        "https://api.github.com/repos/owner/repo/actions/workflows/release.yml/dispatches"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&request.body).unwrap(),
+        serde_json::json!({"ref":"feature/build", "inputs":{"target":"windows", "version":"v1", "request_id":request.id}})
+    );
+    assert_eq!(
+        run(bare.path(), &["rev-parse", "v1"]),
+        run(p, &["rev-parse", "HEAD~"])
+    );
+}
+
+#[test]
+fn dispatch_target_and_errors() {
+    assert_eq!(dispatch::target(None), Ok(None));
+    assert_eq!(dispatch::target(Some("all")), Ok(None));
+    assert_eq!(dispatch::target(Some("linux")), Err("invalid_input"));
+    assert_eq!(dispatch::classify(204), Ok(()));
+    for (code, error) in [
+        (401, "auth"),
+        (403, "auth"),
+        (422, "dispatch_unsupported"),
+        (500, "dispatch_failed"),
+    ] {
+        assert_eq!(dispatch::classify(code), Err(error));
     }
 }
 
@@ -165,7 +259,7 @@ async fn compares_live_branch_and_confirmed_sha() {
     assert_eq!(remote.check(&local).await, Err("unpushed"));
     run(p, &["commit", "--allow-empty", "-m", "changed"]);
     assert_eq!(
-        git::inspect(p, "owner", "repo", "v1", Some(&local.build.head_sha))
+        git::inspect(p, "owner", "repo", "v1", None, Some(&local.build.head_sha))
             .await
             .err(),
         Some("head_changed")

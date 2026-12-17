@@ -1,5 +1,10 @@
-export type CloudProject = { projectDir: string; owner: string; repo: string; version: string }
-type Target = { tag: string; headSha: string; workflow: string }
+export function cleanRepoPart(value: string): string {
+  return value.replace(/^[\s/]+|[\s/]+$/g, '')
+}
+
+export type CloudTarget = 'all' | 'macos' | 'windows'
+export type CloudProject = { projectDir: string; owner: string; repo: string; version: string; target?: CloudTarget }
+type Target = { tag: string; headSha: string; workflow: string; branch?: string; requestId?: string; target?: CloudTarget }
 type Progress = {
   status: 'waiting' | 'queued' | 'in_progress' | 'completed'
   conclusion: 'success' | 'failure' | 'cancelled' | null
@@ -31,6 +36,8 @@ export type CloudState = {
   phase?: 'checking' | 'confirming' | 'pushing' | 'uploadPreview' | 'uploadConfirm' | 'uploading'
     | 'repoCheck' | 'repoCreate' | 'workflowGenerate'
   preview?: Target
+  uploadSetup?: 'create' | 'link'
+  uploadRetry?: 'identity' | 'sync'
   upload?: UploadPreview
   message?: string
   includeUntracked?: boolean
@@ -56,7 +63,7 @@ export function cloudError(reason: unknown) {
 }
 
 export function githubLink(run: Pick<Run, 'owner' | 'repo'>, section: 'actions' | 'releases', url?: string) {
-  const base = `https://github.com/${encodeURIComponent(run.owner)}/${encodeURIComponent(run.repo)}/${section}`
+  const base = `https://github.com/${encodeURIComponent(cleanRepoPart(run.owner))}/${encodeURIComponent(cleanRepoPart(run.repo))}/${section}`
   return url && (url === base || url.startsWith(`${base}/`) || url.startsWith(`${base}?`)) ? url : base
 }
 
@@ -67,9 +74,14 @@ export function repoSetupAction(repo: CloudState['repo']) {
 }
 
 // Each mounted project owns its lock, timer and request generation.
-export function createCloudSession(project: CloudProject, invoke: Invoke,
+export function createCloudSession(input: CloudProject, invoke: Invoke,
   publish: (state: CloudState) => void, setBusy: (busy: boolean) => void) {
-  let state: CloudState = { publicRepo: true }
+  const project = { ...input, owner: cleanRepoPart(input.owner), repo: cleanRepoPart(input.repo) }
+  if (project.target === 'all') delete project.target
+  const selection = project.target ? { target: project.target } : {}
+  let state: CloudState = { publicRepo: false }
+  const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
+  let retryOptions: { identityName?: string; identityEmail?: string; syncRemote?: boolean } = {}
   let disposed = false
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -77,6 +89,9 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   function update(change: CloudState) {
     const locked = Boolean(state.phase)
     state = { ...state, ...change }
+    if (!state.error || state.repo?.status === 'origin_mismatch' || repoSetupAction(state.repo)) {
+      state.uploadRetry = undefined
+    }
     // repoError 与 setupError、notice 与 generatedNotice 同步为同一值，供两种命名口径读取。
     if ('repoError' in change) state.setupError = change.repoError
     if ('setupError' in change && !('repoError' in change)) state.repoError = change.setupError
@@ -109,13 +124,11 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   }
 
   function setPublicRepo(value: boolean) {
-    if (disposed) return
+    if (disposed || (state.phase && !(state.phase === 'uploadConfirm' && state.uploadSetup === 'create'))) return
     update({ publicRepo: value })
   }
 
-  async function createBlankRepo(isPublic: boolean = state.publicRepo ?? true) {
-    if (disposed || state.phase || state.polling || state.refreshing) return
-    const id = invalidate()
+  async function prepareRepo(id: number, isPublic: boolean) {
     update({ phase: 'repoCreate', publicRepo: isPublic, repoError: undefined, notice: undefined })
     let notice: CloudNotice | undefined
     let failure: string | undefined
@@ -129,6 +142,14 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     }
     if (generation !== id || disposed) return
     await reloadRepo(id, failure)
+    if (generation !== id || disposed) return
+    return notice
+  }
+
+  async function createBlankRepo(isPublic: boolean = state.publicRepo ?? false) {
+    if (disposed || state.phase || state.polling || state.refreshing) return
+    const id = invalidate()
+    const notice = await prepareRepo(id, isPublic)
     if (generation !== id || disposed) return
     update({ phase: undefined, notice, error: notice && state.error === 'origin_missing' ? undefined : state.error })
   }
@@ -166,7 +187,15 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   async function checkUpload() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'uploadPreview', error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true, excludeArtifacts: true })
+    retryOptions = {}
+    const uploadSetup = repoSetupAction(state.repo)
+    update({ phase: uploadSetup ? 'uploadConfirm' : 'uploadPreview', uploadSetup, uploadRetry: undefined,
+      error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true, excludeArtifacts: true })
+    if (uploadSetup) return
+    if (state.repo?.status === 'origin_mismatch') {
+      update({ phase: undefined, error: 'origin_mismatch' })
+      return
+    }
     try {
       const upload = await invoke<UploadPreview>('check_upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo })
       if (generation === id && !openUploadPreview(id, upload)) update({ phase: undefined })
@@ -183,28 +212,76 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
   async function confirmUpload() {
     if (disposed || state.phase !== 'uploadConfirm') return
     const id = invalidate()
-    update({ phase: 'uploading', upload: undefined, notice: undefined })
+    const setup = state.uploadSetup
+    if (setup) {
+      update({ phase: 'repoCheck', uploadSetup: undefined })
+      await reloadRepo(id)
+      if (generation !== id || disposed) return
+      if (repoSetupAction(state.repo) !== setup) {
+        update({ phase: undefined, error: state.repoError ?? 'repo_changed' })
+        return
+      }
+      const notice = await prepareRepo(id, setup === 'create' && !!state.publicRepo)
+      if (generation !== id || disposed) return
+      if (!notice || state.repoError || notice !== (setup === 'create' ? 'repo_created' : 'repo_ready') ||
+          !state.repo?.hasGit || !state.repo.hasOrigin || state.repo.repoExists !== true) {
+        update({ phase: undefined, error: state.repoError ?? 'repo_changed' })
+        return
+      }
+      update({ phase: 'uploadPreview' })
+      try {
+        await invoke<UploadPreview>('check_upload_code', repoArgs)
+      } catch (reason) {
+        if (generation === id) update({ phase: undefined, error: cloudError(reason) })
+        return
+      }
+      if (generation !== id || disposed) return
+    }
+    await pushUpload(id)
+  }
+
+  async function retryUpload(identity?: { identityName: string; identityEmail: string }) {
+    if (disposed || state.phase || state.polling || state.refreshing || !state.uploadRetry) return
+    if (state.uploadRetry === 'identity') {
+      const name = identity?.identityName.trim()
+      const email = identity?.identityEmail.trim()
+      if (!name || /[<>\r\n]/.test(name) || !email || !/^[^@\s<>]+@[^@\s<>]+$/.test(email)) return
+      retryOptions = { ...retryOptions, identityName: name, identityEmail: email }
+    } else {
+      retryOptions.syncRemote = true
+    }
+    await pushUpload(invalidate())
+  }
+
+  async function pushUpload(id: number) {
+    update({ phase: 'uploading', upload: undefined, error: undefined, notice: undefined })
     try {
-      const result = await invoke<UploadResult>('upload_code', {
-        projectDir: project.projectDir, owner: project.owner, repo: project.repo,
+      await invoke<UploadResult>('upload_code', {
+        ...repoArgs,
         message: state.message?.trim() ? state.message : undefined,
         includeUntracked: state.includeUntracked ?? true,
         excludeArtifacts: state.excludeArtifacts ?? true,
+        ...retryOptions,
       })
-      if (generation === id) update({ phase: undefined, error: undefined, message: undefined })
-      void result
+      if (generation !== id) return
+      retryOptions = {}
+      update({ phase: undefined, message: undefined, includeUntracked: undefined, excludeArtifacts: undefined })
     } catch (reason) {
-      if (generation === id) update({ phase: undefined, error: cloudError(reason) })
+      if (generation !== id) return
+      const error = cloudError(reason)
+      const uploadRetry = ['identity_required', 'identity'].includes(error) ? 'identity'
+        : ['behind', 'diverged'].includes(error) ? 'sync' : undefined
+      update({ phase: undefined, error, uploadRetry })
     }
   }
 
   async function check() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'checking', error: undefined, notice: undefined })
+    update({ phase: 'checking', error: undefined, notice: undefined, run: undefined, result: undefined })
     try {
       const preview = await invoke<Target>('check_cloud_build_ready', { ...project })
-      if (generation === id) update({ phase: 'confirming', preview })
+      if (generation === id) update({ phase: 'confirming', preview: { ...preview, ...selection } })
     } catch (reason) {
       if (generation === id) update({ phase: undefined, error: cloudError(reason) })
     }
@@ -214,7 +291,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     if (disposed) return
     if (state.phase === 'confirming') update({ phase: undefined, preview: undefined })
     if (state.phase === 'uploadConfirm') {
-      update({ phase: undefined, upload: undefined, message: undefined, includeUntracked: undefined, excludeArtifacts: undefined })
+      update({ phase: undefined, upload: undefined, uploadSetup: undefined, message: undefined, includeUntracked: undefined, excludeArtifacts: undefined })
     }
   }
 
@@ -226,7 +303,7 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     try {
       const target = await invoke<Target>('trigger_cloud_build', { ...project, expectedHead })
       if (generation !== id) return
-      const run = { ...target, owner: project.owner, repo: project.repo }
+      const run = { ...target, ...selection, owner: project.owner, repo: project.repo }
       update({ phase: undefined, run, result: undefined, polling: true })
       void refresh()
     } catch (reason) {
@@ -262,6 +339,6 @@ export function createCloudSession(project: CloudProject, invoke: Invoke,
     if (state.phase) setBusy(false)
   }
 
-  return { check, cancel, confirm, refresh, stop, dispose, checkUpload, setUploadOptions, confirmUpload,
+  return { check, cancel, confirm, refresh, stop, dispose, checkUpload, setUploadOptions, confirmUpload, retryUpload,
     refreshRepo, createBlankRepo, generateWorkflow, setPublicRepo }
 }

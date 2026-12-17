@@ -36,14 +36,14 @@ fn artifact(path: &str) -> bool {
 }
 
 /// 带超时的 git 调用（60s，与仓库其他模块一致）。
-async fn run(cmd: &mut Command) -> UploadResult<Output> {
+pub(super) async fn run(cmd: &mut Command) -> UploadResult<Output> {
     timeout(Duration::from_secs(60), cmd.output())
         .await
         .map_err(|_| "git_failed")?
         .map_err(|_| "git_failed")
 }
 
-async fn read(dir: &Path, args: &[&str]) -> UploadResult<String> {
+pub(super) async fn read(dir: &Path, args: &[&str]) -> UploadResult<String> {
     let out = run(local(dir).args(args)).await?;
     if !out.status.success() {
         return Err("git_failed");
@@ -53,7 +53,7 @@ async fn read(dir: &Path, args: &[&str]) -> UploadResult<String> {
 
 /// 本地只读/提交命令：沿用项目 git 环境，但禁用 hooks，避免用户钩子
 /// 干扰自动提交（退出码非零会被误判为提交失败）。
-fn local(dir: &Path) -> Command {
+pub(super) fn local(dir: &Path) -> Command {
     let mut cmd = command(dir, false);
     cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -391,7 +391,7 @@ pub(super) async fn push(
     push_branch(dir, branch, remote, token).await
 }
 
-fn authed(dir: &Path, token: &str) -> Command {
+pub(super) fn authed(dir: &Path, token: &str) -> Command {
     let mut cmd = command(dir, false);
     cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -418,7 +418,7 @@ fn authed(dir: &Path, token: &str) -> Command {
 
 /// 只取目标分支到 FETCH_HEAD，不更新本地 refs/工作区。
 /// 返回远端分支 SHA；远端没有该分支返回 `Ok(None)`。
-async fn fetch(
+pub(super) async fn fetch(
     dir: &Path,
     branch: &str,
     remote: &str,
@@ -528,7 +528,14 @@ async fn push_branch(
     classify_push(&out, &spec)
 }
 
+fn non_fast_forward(text: &str) -> bool {
+    text.contains("non-fast-forward")
+        || text.contains("nonfastforward")
+        || (text.contains("cannot lock ref") && text.contains("but expected"))
+}
+
 fn classify_push(out: &Output, spec: &str) -> UploadResult<()> {
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
     // porcelain 第二列是短名（`main:main`），不是完整 ref：同时接受两种写法。
     let short = spec
         .split_once(':')
@@ -557,7 +564,8 @@ fn classify_push(out: &Output, spec: &str) -> UploadResult<()> {
                 Ok(())
             }
             Some("!") if summary.contains("fetch first")
-                || summary.contains("non-fast-forward")
+                || non_fast_forward(&summary)
+                || non_fast_forward(&stderr)
                 || summary.contains("failed to push some refs") =>
             {
                 Err("diverged")
@@ -576,7 +584,26 @@ fn classify_push(out: &Output, spec: &str) -> UploadResult<()> {
     if out.status.success() {
         return Err("push_unknown");
     }
+    if non_fast_forward(&stderr) {
+        return Err("diverged");
+    }
     Err("push_failed")
+}
+
+#[test]
+fn push_race_is_diverged_but_branch_protection_is_rejected() {
+    let spec = "refs/heads/main:refs/heads/main";
+    let mut out = std::process::Command::new("git")
+        .args(["check-ref-format", "invalid"])
+        .output()
+        .unwrap();
+    out.stdout = format!("!\t{spec}\t[remote rejected] (nonfastforward)\n").into_bytes();
+    assert_eq!(classify_push(&out, spec), Err("diverged"));
+    out.stdout = format!("!\t{spec}\t[remote rejected] (failed to update ref)\n").into_bytes();
+    out.stderr = b"cannot lock ref 'refs/heads/main': is at abc but expected def".to_vec();
+    assert_eq!(classify_push(&out, spec), Err("diverged"));
+    out.stderr = b"protected branch update failed".to_vec();
+    assert_eq!(classify_push(&out, spec), Err("push_rejected"));
 }
 
 fn auth_error(out: &Output) -> bool {

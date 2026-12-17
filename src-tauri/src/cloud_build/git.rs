@@ -90,6 +90,7 @@ pub(super) async fn inspect(
     owner: &str,
     repo: &str,
     tag: &str,
+    target: Option<&'static str>,
     confirmed: Option<&str>,
 ) -> BuildResult<Local> {
     if !dir.join(".git").exists() {
@@ -97,7 +98,10 @@ pub(super) async fn inspect(
     }
     let tag_ref = format!("refs/tags/{tag}");
     let (inside_res, origin_res, branch_res, head_res, status_res, tag_res) = tokio::join!(
-        read(dir, &["rev-parse", "--is-inside-work-tree", "--show-prefix"]),
+        read(
+            dir,
+            &["rev-parse", "--is-inside-work-tree", "--show-prefix"]
+        ),
         origin(dir, owner, repo),
         read(dir, &["symbolic-ref", "-q", "HEAD"]),
         read(dir, &["rev-parse", "--verify", "HEAD^{commit}"]),
@@ -110,7 +114,13 @@ pub(super) async fn inspect(
                 "--ignore-submodules=none",
             ],
         ),
-        ensure_absent(dir, &tag_ref),
+        async {
+            if target.is_none() {
+                ensure_absent(dir, &tag_ref).await
+            } else {
+                Ok(())
+            }
+        },
     );
     if inside_res.as_deref() != Ok("true") {
         return Err("invalid_project");
@@ -133,13 +143,24 @@ pub(super) async fn inspect(
         return Err("dirty");
     }
     tag_res?;
+    if target.is_some() {
+        let source = read(
+            dir,
+            &["cat-file", "blob", &format!("{head_sha}:{workflow}")],
+        )
+        .await?;
+        super::dispatch::validate(&source)?;
+    }
     Ok(Local {
-        branch,
         build: CloudBuild {
             tag: tag.to_owned(),
             head_sha,
             workflow,
+            target,
+            branch: target.map(|_| branch["refs/heads/".len()..].to_owned()),
+            request_id: None,
         },
+        branch,
     })
 }
 
@@ -169,16 +190,12 @@ impl<'a> Remote<'a> {
 
     pub async fn check(&self, local: &Local) -> BuildResult<()> {
         let tag = format!("refs/tags/{}", local.build.tag);
-        let out = run(self.authenticated().args([
-            "ls-remote",
-            "--refs",
-            "--",
-            &self.url,
-            &local.branch,
-            &tag,
-        ]))
-        .await
-        .map_err(|_| "network")?;
+        let mut cmd = self.authenticated();
+        cmd.args(["ls-remote", "--refs", "--", &self.url, &local.branch]);
+        if local.build.target.is_none() {
+            cmd.arg(&tag);
+        }
+        let out = run(&mut cmd).await.map_err(|_| "network")?;
         if !out.status.success() {
             return Err(if auth_error(&out) { "auth" } else { "network" });
         }
@@ -186,7 +203,7 @@ impl<'a> Remote<'a> {
         let mut matches = false;
         for line in refs.lines() {
             let (sha, name) = line.split_once('\t').ok_or("git_failed")?;
-            if name == tag {
+            if local.build.target.is_none() && name == tag {
                 return Err("tag_exists");
             }
             if name == local.branch {

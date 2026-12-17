@@ -13,6 +13,7 @@ import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, Chevron
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 import { PipelineTrack, type NodeState } from './components/PipelineTrack'
 import { CloudBuild } from './components/CloudBuild'
+import { cleanRepoPart } from './utils/cloudBuild'
 import { GitHistory } from './components/GitHistory'
 import { History } from 'lucide-react'
 import { SettingsModal } from './components/SettingsModal'
@@ -856,6 +857,8 @@ function PipelinePage() {
   const tpl = t.pipeline
   const [mode, setMode] = useState<'cloud' | 'local'>('cloud')
   const { config, configExists, isDirty, saveConfig, verifyDisk, busy, setBusy, staging, stagingFailed, isPublic, setPublic, draft } = useShared()
+  const owner = cleanRepoPart(config.owner)
+  const repo = cleanRepoPart(config.repo)
   const [checking, setChecking] = useState(false)
   const [version, setVersion] = useState('')
   const [error, setError] = useState('')
@@ -871,7 +874,6 @@ function PipelinePage() {
   const [envState, setEnvState] = useState<CheckRepoResult | null>(null)
   const [envChecking, setEnvChecking] = useState(false)
   const [ensuring, setEnsuring] = useState(false)
-  const [ensureNotice, setEnsureNotice] = useState('')
   const [ensureError, setEnsureError] = useState('')
   const [setupSteps, setSetupSteps] = useState<Record<SetupStepId, SetupStepState>>({
     repo: 'waiting',
@@ -946,7 +948,7 @@ function PipelinePage() {
     setEnvChecking(true)
     try {
       const result = await invoke<CheckRepoResult>('check_github_repo_ready', {
-        projectDir: config.projectDir, owner: config.owner.trim(), repo: config.repo.trim(),
+        projectDir: config.projectDir, owner, repo,
       })
       if (envRequestRef.current === requestId) setEnvState(result)
       return result
@@ -956,25 +958,25 @@ function PipelinePage() {
     } finally {
       if (envRequestRef.current === requestId) setEnvChecking(false)
     }
-  }, [config.projectDir, config.owner, config.repo])
+  }, [config.projectDir, owner, repo])
 
   useEffect(() => {
     if (!config.projectDir || busy || envState) return
+    if (mode !== 'local') return
     const timer = window.setTimeout(() => { void refreshEnv().catch(() => setError(tpl.env.unknownStatus)) }, 500)
     return () => window.clearTimeout(timer)
-  }, [refreshEnv, config.projectDir, busy, envState, tpl])
+  }, [mode, refreshEnv, config.projectDir, busy, envState, tpl])
 
   async function runEnsure(): Promise<boolean> {
     if (ensuring) return false
     setEnsuring(true)
     setEnsureError('')
-    setEnsureNotice('')
     setSetupSteps({ repo: 'waiting', git: 'waiting', origin: 'waiting', branch: 'waiting' })
     try {
       const result = await invoke<EnsureRepoResult>('ensure_github_repo_ready', {
         projectDir: config.projectDir,
-        owner: config.owner.trim(),
-        repo: config.repo.trim(),
+        owner,
+        repo,
         isPublic,
       })
       if (result.status === 'ok') return true
@@ -1035,15 +1037,15 @@ function PipelinePage() {
       : logs.length
         ? tpl.overallWaitingLogs
         : tpl.overallIdle
-  const githubUrl = `https://github.com/${encodeURIComponent(config.owner.trim())}/${encodeURIComponent(config.repo.trim())}/releases`
-  const showGitHubButton = Boolean(outcome?.success && !outcome.cancelled && runDryRun === false && config.owner.trim() && config.repo.trim())
+  const githubUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`
+  const showGitHubButton = Boolean(outcome?.success && !outcome.cancelled && runDryRun === false && owner && repo)
   const env = tpl.env
-  const ownerRepoFilled = Boolean(config.owner.trim() && config.repo.trim())
+  const ownerRepoFilled = Boolean(owner && repo)
   const missingItems = repoMissingItems(envState, env)
   const envReady = envState && repoReady(envState)
   const blocked = repoBlocked(envState?.status)
   const envUnknown = envState && envState.status !== 'ok'
-  const destination = config.owner.trim() + '/' + config.repo.trim()
+  const destination = owner + '/' + repo
   const disabled = busy || staging || !config.projectDir.trim() || draft !== null
   const showSetupSteps = ensuring || Object.values(setupSteps).some((s) => s !== 'waiting')
 
@@ -1110,7 +1112,7 @@ function PipelinePage() {
   }
 
   async function onOpenGitHub() {
-    if (!config.owner.trim() || !config.repo.trim()) {
+    if (!owner || !repo) {
       setError(tpl.githubUrlMissing)
       return
     }
@@ -1127,7 +1129,6 @@ function PipelinePage() {
     setBusy(true)
     setError('')
     setEnsureError('')
-    setEnsureNotice('')
     try {
       const completed = await runWorkflow(action, {
         stagingFailed, isDirty, configExists,
@@ -1153,7 +1154,6 @@ function PipelinePage() {
         run: async dryRun => { await verifyDisk(); await execute(dryRun) },
       })
       if (!completed) setError(env.abortedNotice)
-      else if (action === 'prepare') setEnsureNotice(env.successNotice)
     } catch (error) {
       setError(error instanceof Error ? error.message : env.confirmUnavailable)
     } finally {
@@ -1162,20 +1162,20 @@ function PipelinePage() {
   }
 
   const header = <>
-    <h3>{tpl.title}</h3>
-    <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
-
-    <div className="mode-tabs" role="tablist" aria-label={tpl.modeLabel}>
-      {(['cloud', 'local'] as const).map((m) => (
-        <button key={m} type="button" role="tab" aria-selected={mode === m}
-          className="mode-tab" data-active={mode === m}
-          onClick={() => setMode(m)}>{tpl.modes[m]}</button>
-      ))}
+    <div className="release-heading">
+      <h3>{tpl.title}</h3>
+      <button type="button" className="btn btn-ghost btn-sm release-mode-switch"
+        disabled={busy || running || ensuring}
+        onClick={() => setMode(mode === 'cloud' ? 'local' : 'cloud')}>
+        {mode === 'cloud' ? <Settings2 size={14} aria-hidden /> : <Rocket size={14} aria-hidden />}
+        {mode === 'cloud' ? tpl.advancedLocal : tpl.backToCloud}
+      </button>
     </div>
+    <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
     <p className="field-hint">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
   </>
   if (mode === 'cloud') return <CloudBuild
-    projectDir={config.projectDir} owner={config.owner.trim()} repo={config.repo.trim()}
+    projectDir={config.projectDir} owner={owner} repo={repo}
     version={config.version.trim()} busy={busy || staging || draft !== null} setBusy={setBusy}
   >{header}</CloudBuild>
 
@@ -1208,23 +1208,12 @@ function PipelinePage() {
             </>
           )}
           {ownerRepoFilled && <p className="field-hint">GitHub · {destination}{envState?.defaultBranch && ' · ' + env.defaultBranch + ' ' + envState.defaultBranch}</p>}
-          {config.projectDir.trim() && (
+          {config.projectDir.trim() && envState?.repoExists === false && (
             <div className="form-actions env-action-row">
-              {envState?.repoExists === false && (
                 <label>{env.visibility} <select className="settings-select" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
                   <option value="public">{env.public}</option>
                   <option value="private">{env.private}</option>
                 </select></label>
-              )}
-              {!envReady && <button
-                type="button"
-                className="btn btn-primary"
-                disabled={disabled || blocked || !ownerRepoFilled}
-                onClick={() => void start('prepare')}
-              >
-                {ensuring ? <Loader2 size={14} strokeWidth={1.7} className="spin" /> : <Rocket size={14} strokeWidth={1.7} />}
-                {ensuring ? env.actionRunning : env.action}
-              </button>}
             </div>
           )}
           {blocked && <button type="button" className="btn btn-ghost btn-sm" disabled={busy || envChecking} onClick={() => { setError(''); void refreshEnv().catch(() => setError(env.unknownStatus)) }}>{env.recheck}</button>}
@@ -1245,7 +1234,6 @@ function PipelinePage() {
               })}
             </div>
           )}
-          {ensureNotice && <p className="status-line" role="status"><span className="status-dot status-dot-ok" />{ensureNotice}</p>}
           {ensureError && <p className="error-text" role="alert">{ensureError}</p>}
         </div>
 

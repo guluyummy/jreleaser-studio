@@ -1,4 +1,5 @@
-//! Cloud builds are triggered by creating exactly one release tag.
+//! Dual-platform releases push a tag. Single-platform builds dispatch a workflow.
+mod dispatch;
 mod git;
 pub mod status;
 pub mod template;
@@ -16,6 +17,12 @@ pub struct CloudBuild {
     tag: String,
     head_sha: String,
     workflow: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
 }
 
 fn release_tag(version: &str) -> BuildResult<String> {
@@ -46,6 +53,7 @@ async fn execute(
     owner: &str,
     repo: &str,
     version: &str,
+    target: Option<&str>,
     operation: Operation<'_>,
 ) -> BuildResult<CloudBuild> {
     let (owner, repo) = (owner.trim(), repo.trim());
@@ -61,9 +69,11 @@ async fn execute(
         owner,
         repo,
         &tag,
+        dispatch::target(target)?,
         operation,
         remote_https_url(owner, repo),
         crate::vault::read_secret,
+        dispatch::Request::send,
     )
     .await
 }
@@ -73,15 +83,17 @@ async fn execute_with_remote(
     owner: &str,
     repo: &str,
     tag: &str,
+    target: Option<&'static str>,
     operation: Operation<'_>,
     url: String,
     read_secret: impl FnOnce() -> Result<Option<String>, String>,
+    send: impl AsyncFnOnce(&dispatch::Request, &str) -> BuildResult<()>,
 ) -> BuildResult<CloudBuild> {
     let confirmed = match operation {
         Operation::Check => None,
         Operation::Trigger(expected) => expected,
     };
-    let local = git::inspect(dir, owner, repo, tag, confirmed).await?;
+    let mut local = git::inspect(dir, owner, repo, tag, target, confirmed).await?;
     let token = read_secret()
         .map_err(|_| "token_missing")?
         .ok_or("token_missing")?;
@@ -91,11 +103,18 @@ async fn execute_with_remote(
     let remote = git::Remote::new(url, token.trim()).await?;
     remote.check(&local).await?;
     if matches!(operation, Operation::Trigger(_)) {
-        let current = git::inspect(dir, owner, repo, tag, Some(&local.build.head_sha)).await?;
+        let current =
+            git::inspect(dir, owner, repo, tag, target, Some(&local.build.head_sha)).await?;
         if current.branch != local.branch {
             return Err("head_changed");
         }
-        remote.publish(dir, &local.build).await?;
+        if let Some(target) = target {
+            let request = dispatch::Request::new(owner, repo, &local.build, target);
+            send(&request, token.trim()).await?;
+            local.build.request_id = Some(request.id);
+        } else {
+            remote.publish(dir, &local.build).await?;
+        }
     }
     Ok(local.build)
 }
@@ -106,10 +125,18 @@ pub async fn check_cloud_build_ready(
     owner: String,
     repo: String,
     version: String,
+    target: Option<String>,
 ) -> Result<CloudBuild, String> {
-    execute(&project_dir, &owner, &repo, &version, Operation::Check)
-        .await
-        .map_err(String::from)
+    execute(
+        &project_dir,
+        &owner,
+        &repo,
+        &version,
+        target.as_deref(),
+        Operation::Check,
+    )
+    .await
+    .map_err(String::from)
 }
 
 #[tauri::command]
@@ -125,6 +152,7 @@ pub async fn trigger_cloud_build(
     owner: String,
     repo: String,
     version: String,
+    target: Option<String>,
     expected_head: Option<String>,
 ) -> Result<CloudBuild, String> {
     execute(
@@ -132,6 +160,7 @@ pub async fn trigger_cloud_build(
         &owner,
         &repo,
         &version,
+        target.as_deref(),
         Operation::Trigger(expected_head.as_deref()),
     )
     .await

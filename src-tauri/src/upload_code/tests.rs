@@ -62,25 +62,21 @@ async fn upload(
     ));
     let url = format!("file://{}", bare.to_str().unwrap());
     let token = fake_token()().unwrap().unwrap();
-    let _ = (message, include_untracked);
-    match git::fetch_sync_state(dir, &branch, &url, &token).await? {
-        git::SyncState::InSync | git::SyncState::NoRemote => (),
-        git::SyncState::Behind => return Err("behind"),
-        git::SyncState::Diverged => return Err("diverged"),
-    }
-    let committed = git::commit_all(dir, message.unwrap_or(""), include_untracked.unwrap_or(true), true).await?;
-    let head = git::head_sha(dir).await?.ok_or("empty")?;
-    git::push(dir, &branch, &url, &token, committed, Some(&head)).await?;
-    Ok(UploadCodeResult {
-        status: "ok".into(),
+    upload_to(
+        dir,
         branch,
-        committed,
-        commit: Some(head),
-        pushed: true,
-        remote: url,
-        excluded_files: Vec::new(),
-        ignored_artifacts: Vec::new(),
-    })
+        url,
+        &token,
+        message.unwrap_or(""),
+        include_untracked.unwrap_or(true),
+        true,
+        UploadOptions {
+            identity_name: Some("Test"),
+            identity_email: Some("test@example.invalid"),
+            sync_remote: false,
+        },
+    )
+    .await
 }
 
 #[tokio::test]
@@ -185,6 +181,38 @@ async fn behind_and_diverged_never_discard_local_work() {
     );
     assert_eq!(run(p, &["rev-parse", "HEAD"]), local_head);
     assert_eq!(run(bare.path(), &["rev-parse", "refs/heads/main"]), advanced);
+
+    // 明确点击同步后，原提交变基、未提交的源码继续上传，产物仍排除。
+    fs::write(p.join("next.txt"), "next").unwrap();
+    fs::write(p.join("build.dmg"), "installer").unwrap();
+    let result = upload_to(
+        p,
+        "main".into(),
+        format!("file://{}", bare.path().display()),
+        &fake_token()().unwrap().unwrap(),
+        "after sync",
+        true,
+        true,
+        UploadOptions {
+            sync_remote: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.committed && result.pushed);
+    assert_eq!(
+        run(bare.path(), &["log", "-1", "--format=%s"]),
+        "after sync"
+    );
+    assert_eq!(
+        run(bare.path(), &["ls-tree", "--name-only", "HEAD"]),
+        "local.txt\nnext.txt\nremote.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("build.dmg")).unwrap(),
+        "installer"
+    );
 }
 
 #[tokio::test]
@@ -362,8 +390,17 @@ fn execute_rejects_bad_input() {
         .unwrap();
     // 非法 owner / 过长 message / 非仓库目录。
     assert_eq!(
-        rt.block_on(execute("/tmp", "bad owner", "repo", None, true, true, fake_token()))
-            .err(),
+        rt.block_on(execute(
+            "/tmp",
+            "bad owner",
+            "repo",
+            None,
+            true,
+            true,
+            UploadOptions::default(),
+            fake_token()
+        ))
+        .err(),
         Some("invalid_input")
     );
     assert_eq!(
@@ -374,6 +411,7 @@ fn execute_rejects_bad_input() {
             Some(&"x".repeat(201)),
             true,
             true,
+            UploadOptions::default(),
             fake_token()
         ))
         .err(),
@@ -388,6 +426,7 @@ fn execute_rejects_bad_input() {
             None,
             true,
             true,
+            UploadOptions::default(),
             fake_token()
         ))
         .err(),

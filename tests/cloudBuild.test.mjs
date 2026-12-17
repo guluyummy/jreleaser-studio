@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createCloudSession, githubLink, repoSetupAction } from '../src/utils/cloudBuild.ts'
+import { cleanRepoPart, createCloudSession, githubLink, repoSetupAction } from '../src/utils/cloudBuild.ts'
+import { cloudStages } from '../src/utils/cloudStages.ts'
+import { zh } from '../src/i18n/zh.ts'
+import { en } from '../src/i18n/en.ts'
 
 const project = { projectDir: '/one', owner: 'studio', repo: 'app', version: '1.0' }
 const target = { tag: 'v1.0', headSha: 'a'.repeat(40), workflow: 'release.yml' }
@@ -212,6 +215,132 @@ test('only a confirmed missing repository offers creation and visibility control
 const ensureOk = { status: 'ok', repoCreated: true, gitInitialized: true, originAdded: true, initialCommitPushed: true, httpCode: 201 }
 const workflowGen = { workflow: 'release.yml', kind: 'tauri' }
 const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
+const uploadPreview = { status: 'dirty', branch: 'main', commit: null, excludedFiles: [], ignoredArtifacts: [] }
+const options = { message: 'keep this', includeUntracked: false, excludeArtifacts: false }
+const identity = { identityName: '李明', identityEmail: 'li@example.org' }
+
+test('offline repo check leaves identity recovery available and retries preserve all options', async t => {
+  const s = setup(t, [{ ...repoReady, status: 'network', repoExists: null }, uploadPreview, 'identity_required', 'diverged', { status: 'ok' }])
+  await s.refreshRepo()
+  await s.checkUpload()
+  s.setUploadOptions(options.message, false, false)
+  await s.confirmUpload()
+  assert.equal(s.latest().repoError, 'network')
+  assert.equal(s.latest().error, 'identity_required')
+  assert.equal(s.latest().uploadRetry, 'identity')
+  await s.retryUpload({ ...identity, identityName: ' ' })
+  await s.retryUpload({ ...identity, identityEmail: 'invalid' })
+  assert.equal(s.calls.length, 3)
+  await s.retryUpload({ ...identity, identityName: ' 李明 ' })
+  assert.equal(s.latest().uploadRetry, 'sync')
+  await Promise.all([s.retryUpload(), s.retryUpload()])
+  assert.deepEqual(s.calls.slice(2), [
+    ['upload_code', { ...repoArgs, ...options }],
+    ['upload_code', { ...repoArgs, ...options, ...identity }],
+    ['upload_code', { ...repoArgs, ...options, ...identity, syncRemote: true }],
+  ])
+  assert.equal(s.latest().uploadRetry, undefined)
+  assert.equal(s.latest().error, undefined)
+})
+
+for (const error of ['sync_conflict', 'sync_recovery', 'sync_failed', 'push_rejected']) {
+  test(`${error} stops retries and marks code sync failed`, async t => {
+    const s = setup(t, [uploadPreview, 'behind', error])
+    await s.checkUpload()
+    await s.confirmUpload()
+    assert.equal(s.latest().uploadRetry, 'sync')
+    await s.retryUpload()
+    await s.retryUpload()
+    assert.equal(s.calls.length, 3)
+    assert.equal(s.latest().error, error)
+    assert.equal(s.latest().uploadRetry, undefined)
+    assert.equal(cloudStages(s.latest())[0], 'failed')
+  })
+}
+
+const uninitialized = { ...repoMissing, hasGit: false }
+const unlinked = { ...repoReady, hasOrigin: false, ready: false }
+for (const [action, before] of [['create', uninitialized], ['link', unlinked]]) {
+  test(`${action} and upload without a version holds one lock after explicit confirmation`, async t => {
+    const created = action === 'create'
+    const after = { ...repoReady, empty: created, ready: !created }
+    const s = setup(t, [before, before, { ...ensureOk, repoCreated: created }, after, uploadPreview, { status: 'ok' }], { ...project, version: '' })
+    await s.refreshRepo()
+    await s.checkUpload()
+    assert.equal(s.latest().uploadSetup, action)
+    s.cancel()
+    await s.confirmUpload()
+    assert.equal(s.calls.length, 1)
+    await s.checkUpload()
+    s.setUploadOptions(options.message, false, false)
+    await Promise.all([s.confirmUpload(), s.confirmUpload()])
+    assert.deepEqual(s.calls.slice(1), [
+      ['check_github_repo_ready', repoArgs],
+      ['create_blank_github_repo', { ...repoArgs, isPublic: false }],
+      ['check_github_repo_ready', repoArgs], ['check_upload_code', repoArgs],
+      ['upload_code', { ...repoArgs, ...options }],
+    ])
+    assert.deepEqual(s.locks, [true, false, true, false, true, false])
+  })
+}
+
+test('changed destination, unexpected existing repo or failed verification never pushes', async t => {
+  for (const replies of [[unlinked], [repoMissing, { ...ensureOk, repoCreated: false }, repoReady],
+    [repoMissing, ensureOk, 'network'], [repoMissing, ensureOk, repoReady, 'origin_mismatch']]) {
+    const s = setup(t, [repoMissing, ...replies])
+    await s.refreshRepo()
+    await s.checkUpload()
+    await s.confirmUpload()
+    assert.ok(s.latest().error)
+    assert.equal(s.calls.some(([cmd]) => cmd === 'upload_code'), false)
+    assert.equal(s.latest().phase, undefined)
+  }
+})
+
+test('switching projects during setup stops the confirmed upload and preserves explicit public selection', async t => {
+  const pending = Promise.withResolvers()
+  const s = setup(t, [repoMissing, repoMissing, pending.promise])
+  await s.refreshRepo()
+  await s.checkUpload()
+  assert.equal(s.latest().uploadSetup, 'create')
+  assert.equal(s.latest().publicRepo, false)
+  s.setPublicRepo(true)
+  assert.equal(s.latest().publicRepo, true)
+  const uploading = s.confirmUpload()
+  await flush()
+  assert.deepEqual(s.calls.at(-1), ['create_blank_github_repo', { ...repoArgs, isPublic: true }])
+  s.dispose()
+  pending.resolve(ensureOk)
+  await uploading
+  assert.equal(s.calls.length, 3)
+  assert.deepEqual(s.locks, [true, false, true, false])
+})
+
+test('a mismatched origin invalidates a pending sync and blocks new upload attempts', async t => {
+  const s = setup(t, [uploadPreview, 'behind', { ...repoReady, status: 'origin_mismatch' }])
+  await s.checkUpload()
+  await s.confirmUpload()
+  await s.refreshRepo()
+  assert.equal(s.latest().uploadRetry, undefined)
+  await s.retryUpload()
+  await s.checkUpload()
+  assert.equal(s.latest().error, 'origin_mismatch')
+  assert.equal(s.calls.length, 3)
+})
+
+test('upload prompts name the destination and give graphical recovery instructions', () => {
+  assert.equal(zh.cloudBuild.createUploadHint('studio/app'), '尚未创建远程仓库 studio/app，是否自动创建并上传当前代码？')
+  assert.equal(zh.cloudBuild.identityRetry, '保存并继续上传')
+  assert.equal(zh.cloudBuild.syncRetry, '同步远端更新并继续上传')
+  for (const { cloudBuild: c } of [zh, en]) {
+    assert.ok(c.createUploadHint('studio/app').includes('studio/app'))
+    assert.ok(c.linkUploadHint('studio/app').includes('studio/app'))
+    for (const text of [c.errors.sync_conflict, c.errors.sync_recovery]) {
+      assert.match(text, /图形客户端|graphical Git client/)
+      assert.doesNotMatch(text, /git (status|stash list)/i)
+    }
+  }
+})
 
 test('cancel upload closes the preview, discards options and unlocks without pushing', async t => {
   const s = setup(t, [{ status: 'dirty', branch: 'main', commit: null }, target])
@@ -342,4 +471,48 @@ test('unknown errors omit internal details and links stay on the selected GitHub
   const base = 'https://github.com/studio/app/actions'
   assert.equal(githubLink(project, 'actions', `${base}/runs/1`), `${base}/runs/1`)
   assert.equal(githubLink(project, 'actions', 'https://example.com'), base)
+})
+
+test('repository cleanup strips only boundary slashes and whitespace', () => {
+  assert.equal(cleanRepoPart(' / // studio / / '), 'studio')
+  assert.equal(cleanRepoPart(' / / '), '')
+  assert.equal(cleanRepoPart('/a/b/'), 'a/b')
+})
+
+for (const platform of ['windows', 'macos']) {
+  test(platform + ' keeps the confirmed selection and dispatch identity through manual refresh', async t => {
+    const input = { ...project, target: platform }
+    const preview = { ...target, branch: 'feature/test' }
+    const dispatched = { ...preview, requestId: 'unique-request' }
+    const s = setup(t, [preview, dispatched, queued, completed, 'dispatch_unsupported'], input)
+    await s.check()
+    assert.equal(s.latest().preview.target, platform)
+    Object.assign(input, { target: 'all', owner: 'changed', version: '2.0' })
+    await s.confirm()
+    await flush()
+    s.stop()
+    await s.refresh()
+    const query = { ...dispatched, owner: project.owner, repo: project.repo, target: platform }
+    assert.deepEqual(s.calls, [
+      ['check_cloud_build_ready', { ...project, target: platform }],
+      ['trigger_cloud_build', { ...project, target: platform, expectedHead: target.headSha }],
+      ['get_cloud_build_status', query], ['get_cloud_build_status', query],
+    ])
+    assert.equal(s.latest().polling, false)
+    await s.check()
+    assert.equal(s.latest().run, undefined)
+    assert.equal(s.latest().result, undefined)
+    assert.equal(s.latest().error, 'dispatch_unsupported')
+  })
+}
+
+test('platform options and actions have distinct bilingual labels', () => {
+  assert.equal(zh.cloudBuild.start, '云端双端打包')
+  assert.equal(zh.cloudBuild.both, '双端打包（macOS + Windows）')
+  assert.equal(zh.cloudBuild.startWindows, '云端打包 (Windows)')
+  for (const { cloudBuild: c } of [zh, en]) {
+    assert.equal(new Set([c.both, c.windowsOnly, c.macOnly, c.start, c.startWindows, c.startMac]).size, 6)
+    assert.notEqual(c.dispatchWarning, c.warning)
+    for (const key of ['dispatch_failed', 'dispatch_unsupported', 'auth']) assert.ok(c.errors[key])
+  }
 })

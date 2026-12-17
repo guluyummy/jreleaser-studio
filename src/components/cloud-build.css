@@ -32,6 +32,18 @@
 .cb-field input { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
 .cb-check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text-2); font-size: 13px; }
 .cloud-build .field-hint { overflow-wrap: anywhere; }
+.cb-identity { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.cb-identity .cb-field { flex: 1 1 180px; min-width: 0; }
 .cb-refresh { margin-inline-start: auto; }
 .cb-links .panel-desc { margin-bottom: 0; }
 .cb-links .log-head > div:first-child { flex: 1 1 260px; }
+.cb-split { display: inline-flex; align-items: stretch; }
+.cb-split > button { border-radius: 6px 0 0 6px; }
+.cb-split .cb-select { position: relative; border-radius: 0 6px 6px 0; border-left: 1px solid var(--border-strong); padding: 0 8px; }
+.cb-select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.cb-select:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
+.cb-select:has(select:disabled) { opacity: .5; }
+.cb-select select:disabled { cursor: not-allowed; }
+.cloud-build .pipe-skipped { opacity: .65; background: var(--sidebar); border: 1px dashed var(--border-strong); }
+.cloud-build .pipe-skipped :is(.pipe-label, .pipe-state, .pipe-icon, .pipe-sub) { color: #191919; }
+:root[data-theme="dark"] .cloud-build .pipe-skipped :is(.pipe-label, .pipe-state, .pipe-icon, .pipe-sub) { color: var(--text); }

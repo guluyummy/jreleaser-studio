@@ -1,4 +1,4 @@
-import type { CloudState, UploadPreview } from './cloudBuild'
+import type { CloudState, CloudTarget, UploadPreview } from './cloudBuild'
 
 export type CloudStage = 'waiting' | 'running' | 'done' | 'failed' | 'pending' | 'skipped' | 'cancelled'
 
@@ -8,17 +8,18 @@ function syncStage(state: CloudState, worktree?: UploadPreview): CloudStage {
   const { phase, error } = state
   if (phase === 'uploading' || phase === 'uploadPreview') return 'running'
   if (error === 'dirty' || error === 'unpushed') return 'pending'
-  if (error && ['behind', 'diverged', 'empty', 'identity', 'commit_failed', 'fetch_failed', 'push_rejected'].includes(error)) return 'failed'
+  if (error && ['behind', 'diverged', 'empty', 'identity', 'identity_required', 'sync_conflict', 'sync_failed', 'sync_recovery', 'commit_failed', 'fetch_failed', 'push_rejected'].includes(error)) return 'failed'
   const preview = state.upload ?? worktree
   if (preview?.status === 'dirty') return 'pending'
   if (preview?.status === 'clean' || state.run || phase === 'confirming' || phase === 'pushing') return 'done'
   return 'waiting'
 }
 
-function tagStage({ phase, run, error }: CloudState): CloudStage {
+function triggerStage({ phase, run, error }: CloudState): CloudStage {
   if (phase === 'checking' || phase === 'pushing') return 'running'
   if (phase === 'confirming') return 'waiting'
   if (run) return 'done'
+  if (error === 'dispatch_failed' || error === 'dispatch_unsupported' || error === 'auth') return 'failed'
   if (error === 'tag_exists' || error === 'push_failed' || error === 'head_changed') return 'failed'
   return 'waiting'
 }
@@ -42,13 +43,14 @@ function aggregate(jobs: Job[]): CloudStage {
   return 'done'
 }
 
-export function cloudStages(state: CloudState, worktree?: UploadPreview): CloudStage[] {
+export function cloudStages(state: CloudState, worktree?: UploadPreview,
+  target: CloudTarget = state.run?.target ?? state.preview?.target ?? 'all'): CloudStage[] {
   const jobs = state.result?.jobs ?? []
   return [
     syncStage(state, worktree),
-    tagStage(state),
-    aggregate(jobs.filter(job => /^(?:macos|Build \(macos-latest\))$/i.test(job.name))),
-    aggregate(jobs.filter(job => /^(?:windows|Build \(windows-latest\))$/i.test(job.name))),
+    triggerStage(state),
+    target === 'windows' ? 'skipped' : aggregate(jobs.filter(job => /^(?:macos|Build \(macos-latest\))$/i.test(job.name))),
+    target === 'macos' ? 'skipped' : aggregate(jobs.filter(job => /^(?:windows|Build \(windows-latest\))$/i.test(job.name))),
     aggregate(jobs.filter(job => /^(Draft )?release$/i.test(job.name))),
   ]
 }

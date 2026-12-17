@@ -61,13 +61,13 @@ pub struct WorkflowTemplate {
 const WORKFLOW_RELATIVE: [&str; 3] = [".github", "workflows", "release.yml"];
 
 /// Tauri 版模板：贴合本项目 `.github/workflows/release.yml` 的核心做法
-/// （`v*` 标签 + `workflow_dispatch`，双平台 matrix，构建后上传 artifact，
+/// （`v*` 标签 + `workflow_dispatch`，独立平台任务，构建后上传 artifact，
 /// 再汇到同一个 Release 草稿）。签名/公证等可选能力只写注释，不虚构
 /// 必须配置的 secrets。
 const TAURI_TEMPLATE: &str = r#"# Tauri 云端打包工作流（由 JReleaser Studio 生成）
 # 触发：推送 v* 标签（如 v0.1.0）自动打包；也可在 Actions 页面手动触发。
-# 流程：macOS / Windows 双平台矩阵并行构建 Tauri 安装包，各自上传为
-# artifact；全部成功后汇到同一个 GitHub Release 草稿，人工复核后再发布。
+# 流程：macOS / Windows 按所选平台并行构建 Tauri 安装包，各自上传为
+# artifact；所选任务全部成功后汇到同一个 GitHub Release 草稿，人工复核后再发布。
 #
 # 可选配置（按需启用，本工作流默认不依赖任何额外 secrets）：
 # - 代码签名 / 公证：如需对 macOS 应用签名或做 Apple 公证，请在仓库
@@ -75,32 +75,41 @@ const TAURI_TEMPLATE: &str = r#"# Tauri 云端打包工作流（由 JReleaser St
 #   并在构建步骤中通过 env 注入；切勿把密钥明文写进本文件。
 # - Windows 签名：如需给安装包签名，同样通过 secrets 注入证书，勿写进仓库。
 name: Release
+run-name: ${{ inputs.request_id && format('JRS {0} {1}', inputs.target, inputs.request_id) || format('Release {0}', inputs.version || github.ref_name) }}
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: 构建平台
+        type: choice
+        options: [all, windows, macos]
+        default: all
+        required: true
+      version:
+        description: 发布标签（含 v 前缀，留空使用开发版本）
+        type: string
+        required: false
+      request_id:
+        description: 用于关联本次构建的唯一请求 ID
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || (github.event_name == 'push' && github.ref_name) || format('v0.1.0-dev.{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --bundles app,dmg
-          - platform: windows-latest
-            args: --bundles nsis,msi
-    runs-on: ${{ matrix.platform }}
+  macos:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -108,38 +117,71 @@ jobs:
           node-version: 20
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
       - run: npm ci
       # TODO: 如项目没有 package.json / tauri CLI 脚本，请按实际命令调整。
-      - name: Build Tauri bundles (macOS / Windows)
-        run: npm run tauri build -- ${{ matrix.args }}
+      - name: Build Tauri bundles
+        run: npm run tauri build -- --bundles app,dmg
+
       - name: Collect installers
         shell: bash
         run: |
           set -euo pipefail
           bundle=src-tauri/target/release/bundle
           mkdir -p release-bundles
-          if [[ $RUNNER_OS == macOS ]]; then
-            cp "$bundle"/dmg/*.dmg release-bundles/
-          else
-            cp "$bundle"/nsis/*.exe "$bundle"/msi/*.msi release-bundles/
-          fi
+          cp "$bundle"/dmg/*.dmg release-bundles/
       - uses: actions/upload-artifact@v4
         with:
-          name: installers-${{ matrix.platform }}
+          name: installers-macos
+          path: release-bundles/*
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      # TODO: 如项目没有 package.json / tauri CLI 脚本，请按实际命令调整。
+      - name: Build Tauri bundles
+        run: npm run tauri build -- --bundles nsis,msi
+
+      - name: Collect installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/release/bundle
+          mkdir -p release-bundles
+          cp "$bundle"/nsis/*.exe "$bundle"/msi/*.msi release-bundles/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows
           path: release-bundles/*
           overwrite: true
           if-no-files-found: error
           retention-days: 7
 
   release:
-    name: Draft release
-    needs: build
+    needs: [macos, windows]
+    if: >-
+      !cancelled() &&
+      ((inputs.target == 'windows' && needs.macos.result == 'skipped') || needs.macos.result == 'success') &&
+      ((inputs.target == 'macos' && needs.windows.result == 'skipped') || needs.windows.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -150,17 +192,26 @@ jobs:
           path: installers
       - name: Create draft release
         env:
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ inputs.target || 'all' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag=$GITHUB_REF_NAME
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
-            tag="v0.1.0-dev.${GITHUB_SHA:0:7}"
+            tag="${VERSION:-v0.1.0-dev.$GITHUB_SHA}"
+            if [[ ! $tag =~ ^v[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$ || $tag == *..* || $tag == *. || $tag == *.lock ]]; then
+              echo '::error::Invalid version tag'
+              exit 1
+            fi
           fi
+          extensions=()
+          if [[ $TARGET != windows ]]; then extensions+=(dmg); fi
+          if [[ $TARGET != macos ]]; then extensions+=(exe msi); fi
           shopt -s nullglob
           assets=()
-          for ext in dmg exe msi; do
+          for ext in "${extensions[@]}"; do
             files=(installers/*."$ext")
             (( ${#files[@]} )) || { echo "::error::Missing .$ext installer"; exit 1; }
             assets+=("${files[@]}")
@@ -176,43 +227,61 @@ jobs:
           fi
 "#;
 
-/// 通用版模板：只做标签触发与占位说明，不假装能完成构建。
+/// 通用版模板：按平台运行只读占位步骤，不假装能完成构建。
 /// 若需发布 Release，请把 permissions 改为 `contents: write`
 /// （或只在发布 job 上给 `contents: write`，见上）。
 const GENERIC_TEMPLATE: &str = r#"# 通用云端打包工作流模板（由 JReleaser Studio 生成，未检测到 Tauri 项目）
 # 触发：推送 v* 标签（如 v0.1.0）自动运行；也可在 Actions 页面手动触发。
 # 这里只有占位步骤，不能直接完成构建或发布，请按项目实际打包方式补齐。
 name: Release
+run-name: ${{ inputs.request_id && format('JRS {0} {1}', inputs.target, inputs.request_id) || format('Release {0}', inputs.version || github.ref_name) }}
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: 构建平台
+        type: choice
+        options: [all, windows, macos]
+        default: all
+        required: true
+      version:
+        description: 发布标签（含 v 前缀，留空使用开发版本）
+        type: string
+        required: false
+      request_id:
+        description: 用于关联本次构建的唯一请求 ID
+        type: string
+        required: false
 
-# 默认只读：占位构建不需要写仓库。
-# 若要创建 GitHub Release，请改为 `contents: write`，
-# 或像本项目 release.yml 那样只在发布 job 上授予 write。
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || (github.event_name == 'push' && github.ref_name) || format('v0.1.0-dev.{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build
-    runs-on: ubuntu-latest
+  macos:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # TODO: 替换为真实构建命令（如 npm run build / cargo build 等）。
       - name: Build (placeholder)
-        run: |
-          echo "::warning::TODO 替换为真实构建命令"
-          echo "tag: $GITHUB_REF_NAME"
-      # TODO: 构建完成后用 actions/upload-artifact 上传产物，
-      # 并（可选）用 softprops/action-gh-release 或 gh CLI 创建 Release 草稿。
+        run: echo "::warning::TODO 替换为真实构建命令"
+
+  windows:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (placeholder)
+        run: echo "::warning::TODO 替换为真实构建命令"
 "#;
 
 /// 生成 `<真实项目根>/.github/workflows/release.yml` 模板文件。

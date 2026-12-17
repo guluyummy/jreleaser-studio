@@ -1,14 +1,14 @@
-import { Check, Clock, Loader2, XCircle } from 'lucide-react'
+import { Check, Clock, Minus, Loader2, XCircle } from 'lucide-react'
 import { useI18n } from '../i18n'
 
-const icons = { waiting: Clock, running: Loader2, done: Check, failed: XCircle }
+const icons = { waiting: Clock, running: Loader2, done: Check, failed: XCircle, skipped: Minus }
 export type NodeState = keyof typeof icons
 
 type Node = { id: string; label: string; state: NodeState; caption?: string }
 
 export function PipelineTrack({ nodes }: { nodes: Node[] }) {
-  const { t: { pipeline: p } } = useI18n()
-  const labels = { waiting: p.stateWaiting, running: p.stateRunning, done: p.stateDone, failed: p.stateFailed }
+  const { t: { pipeline: p, cloudBuild } } = useI18n()
+  const labels = { waiting: p.stateWaiting, running: p.stateRunning, done: p.stateDone, failed: p.stateFailed, skipped: cloudBuild.skipped }
   return <div className="pipeline-track" role="list" aria-label={p.stagesLabel}>
     {nodes.map(({ id, label, state, caption }, i) => {
       const Icon = icons[state]

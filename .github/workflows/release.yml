@@ -1,31 +1,39 @@
-# 两个平台都成功后才写入同一份 Release 草稿。Ad-hoc 校验不包含 Apple 公证。
+# 所选平台全部成功后才写入同一份 Release 草稿。Ad-hoc 校验不包含 Apple 公证。
 name: Release
+run-name: ${{ inputs.request_id && format('JRS {0} {1}', inputs.target, inputs.request_id) || format('Release {0}', inputs.version || github.ref_name) }}
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: 构建平台
+        type: choice
+        options: [all, windows, macos]
+        default: all
+        required: true
+      version:
+        description: 发布标签（含 v 前缀，留空使用开发版本）
+        type: string
+        required: false
+      request_id:
+        description: 用于关联本次构建的唯一请求 ID
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || (github.event_name == 'push' && github.ref_name) || format('v0.1.0-dev.{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin --bundles app,dmg
-          - platform: windows-latest
-            args: --bundles nsis,msi
-    runs-on: ${{ matrix.platform }}
+  macos:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +43,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -44,10 +52,9 @@ jobs:
       - run: npm ci
       # 使用本地 CLI，仅构建，不允许打包步骤直接上传 Release。
       - name: Build Tauri bundles
-        run: npm run tauri build -- ${{ matrix.args }}
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
 
       - name: Verify macOS app and DMG signatures
-        if: runner.os == 'macOS'
         shell: bash
         working-directory: src-tauri/target/aarch64-apple-darwin/release/bundle
         run: |
@@ -74,8 +81,36 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/release-bundles/JReleaser.Studio_aarch64.app.tar.gz" -C macos "${app##*/}"
           cp "$image" "$GITHUB_WORKSPACE/release-bundles/"
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos
+          path: release-bundles/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  windows:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Download JReleaser engine
+        run: node scripts/download-jreleaser.mjs
+      - run: npm ci
+      # 使用本地 CLI，仅构建，不允许打包步骤直接上传 Release。
+      - name: Build Tauri bundles
+        run: npm run tauri build -- --bundles nsis,msi
+
       - name: Collect Windows installers
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -85,15 +120,20 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: installers-${{ matrix.platform }}
+          name: installers-windows
           path: release-bundles/*
           if-no-files-found: error
           overwrite: true
           retention-days: 7
 
   release:
-    needs: build
+    needs: [macos, windows]
+    if: >-
+      !cancelled() &&
+      ((inputs.target == 'windows' && needs.macos.result == 'skipped') || needs.macos.result == 'success') &&
+      ((inputs.target == 'macos' && needs.windows.result == 'skipped') || needs.windows.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -104,24 +144,37 @@ jobs:
           path: installers
       - name: Upload verified bundles to draft release
         env:
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ inputs.target || 'all' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag=$GITHUB_REF_NAME
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
-            tag="v0.1.0-dev.${GITHUB_SHA:0:7}"
+            tag="${VERSION:-v0.1.0-dev.$GITHUB_SHA}"
+            if [[ ! $tag =~ ^v[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$ || $tag == *..* || $tag == *. || $tag == *.lock ]]; then
+              echo '::error::Invalid version tag'
+              exit 1
+            fi
           fi
-          for ext in dmg app.tar.gz exe msi; do
-            compgen -G "installers/*.$ext" >/dev/null || exit 1
+          extensions=()
+          if [[ $TARGET != windows ]]; then extensions+=(dmg app.tar.gz); fi
+          if [[ $TARGET != macos ]]; then extensions+=(exe msi); fi
+          shopt -s nullglob
+          assets=()
+          for ext in "${extensions[@]}"; do
+            files=(installers/*."$ext")
+            (( ${#files[@]} )) || { echo "::error::Missing .$ext installer"; exit 1; }
+            assets+=("${files[@]}")
           done
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
             [[ $draft == true ]] || { echo '::error::Release already published'; exit 1; }
-            gh release upload "$tag" installers/* --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
           else
-            flags=()
+            flags=(--draft)
             if [[ $tag == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "$tag" --draft --target "$GITHUB_SHA" "${flags[@]}" \
+            gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
               --title "JReleaser Studio $tag" \
-              --notes '自动打包草稿。macOS 应用已通过签名完整性校验，未经 Apple 公证。' installers/*
+              --notes '自动打包草稿。如含 macOS 应用，已通过签名完整性校验，未经 Apple 公证。' "${assets[@]}"
           fi

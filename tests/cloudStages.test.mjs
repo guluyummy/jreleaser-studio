@@ -59,3 +59,13 @@ test('all jobs on a platform must succeed regardless of order', () => {
   }
   assert.equal(stages(job(win, null, 'in_progress'), job(win, 'failure'))[3], 'failed')
 })
+
+test('only the unselected platform is skipped before dispatch and during refresh', () => {
+  assert.deepEqual(cloudStages({}, clean, 'windows'), ['done', 'waiting', 'skipped', 'waiting', 'waiting'])
+  const result = { jobs: [job(mac), job(win, 'failure'), job('release')] }
+  assert.deepEqual(cloudStages({ run: { ...run, target: 'macos' }, result }),
+    ['done', 'done', 'done', 'skipped', 'done'])
+  for (const error of ['dispatch_failed', 'dispatch_unsupported', 'auth']) {
+    assert.equal(cloudStages({ error }, clean, 'windows')[1], 'failed')
+  }
+})
