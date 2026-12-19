@@ -12,6 +12,7 @@
 //! - `network`：curl 启动失败、curl 非零退出、无 HTTP 状态码、超时等网络层失败
 //! - `no_token`：钥匙串内无 Token
 //! - `http`：其他非 2xx（附 `httpCode`）
+//!
 //! 钥匙串本身读取失败经 `Err(String)` 上抛，前端只显示通用失败文案。
 
 use std::process::Stdio;
@@ -76,10 +77,7 @@ fn parse_http_output(text: &str) -> (Option<u16>, Vec<(String, String)>, String)
             if line.is_empty() {
                 in_body = true;
             } else if let Some((name, value)) = line.split_once(':') {
-                headers.push((
-                    name.trim().to_ascii_lowercase(),
-                    value.trim().to_string(),
-                ));
+                headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
             }
         } else {
             body_lines.push(line);

@@ -15,7 +15,7 @@ pub(super) fn target(value: Option<&str>) -> BuildResult<Option<&'static str>> {
 // workflows, including ones with dispatch inputs but an unconditional matrix.
 pub(super) fn validate(source: &str) -> BuildResult<()> {
     let mut parents = Vec::<(usize, &str)>::new();
-    let mut inputs = [false; 3];
+    let mut inputs = [false; 4];
     let mut title = false;
     let mut platforms = [false; 2];
     for line in source.trim_start_matches('\u{feff}').lines() {
@@ -38,7 +38,7 @@ pub(super) fn validate(source: &str) -> BuildResult<()> {
                     || value.starts_with("${{ inputs.request_id && format('JRS {0} {1}', inputs.target, inputs.request_id) || ");
             }
             ([(_, "on"), (_, "workflow_dispatch"), (_, "inputs")], name) => {
-                if let Some(index) = ["target", "version", "request_id"]
+                if let Some(index) = ["target", "version", "request_id", "expected_sha"]
                     .iter()
                     .position(|&n| n == name)
                 {
@@ -48,7 +48,7 @@ pub(super) fn validate(source: &str) -> BuildResult<()> {
             ([(_, "jobs"), (_, job)], "if") => {
                 for (index, platform) in ["windows", "macos"].iter().enumerate() {
                     if job == platform {
-                        platforms[index] = value == format!("github.event_name == 'push' || inputs.target == 'all' || inputs.target == '{platform}'");
+                        platforms[index] = value == format!("(github.event_name == 'push' || inputs.target == 'all' || inputs.target == '{platform}') && (!inputs.expected_sha || inputs.expected_sha == github.sha)");
                     }
                 }
             }
@@ -58,7 +58,7 @@ pub(super) fn validate(source: &str) -> BuildResult<()> {
             parents.push((indent, key));
         }
     }
-    if title && inputs == [true; 3] && platforms == [true; 2] {
+    if title && inputs == [true; 4] && platforms == [true; 2] {
         Ok(())
     } else {
         Err("dispatch_unsupported")
@@ -83,7 +83,7 @@ impl Request {
         );
         let body = serde_json::json!({
             "ref": build.branch,
-            "inputs": {"target": target, "version": build.tag, "request_id": id}
+            "inputs": {"target": target, "version": build.tag, "request_id": id, "expected_sha": build.head_sha}
         })
         .to_string();
         Self { id, url, body }

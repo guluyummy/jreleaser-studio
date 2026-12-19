@@ -109,6 +109,58 @@ test('stop discards late errors, manual refresh after stop stays one-shot', asyn
   assert.equal(s.calls.length, 4)
 })
 
+const waiting = { ...queued, status: 'waiting', actionsUrl: 'https://github.com/studio/app/actions' }
+
+test('initial lookup stops after two minutes and preserves the run for manual refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const s = setup(t, [target, target, ...Array(13).fill(waiting), completed])
+  await s.check()
+  await s.confirm()
+  await flush()
+  for (let i = 0; i < 12; i++) {
+    assert.equal(s.latest().polling, true)
+    t.mock.timers.tick(10000)
+    await flush()
+  }
+  assert.equal(s.latest().polling, false)
+  assert.equal(s.latest().waitingTimedOut, true)
+  assert.equal(githubLink(s.latest().run, 'actions', s.latest().result.actionsUrl), waiting.actionsUrl)
+  t.mock.timers.tick(30000)
+  assert.equal(s.calls.length, 15)
+  await s.refresh()
+  assert.deepEqual(s.calls.at(-1), s.calls.at(-2))
+  assert.equal(s.latest().waitingTimedOut, false)
+  assert.equal(s.latest().result, completed)
+})
+
+test('queued runs remain eligible for polling even after temporary lookup misses', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const s = setup(t, [target, target, waiting, ...Array(16).fill(queued), ...Array(16).fill(waiting), completed])
+  await s.check()
+  await s.confirm()
+  await flush()
+  for (let i = 0; i < 33; i++) {
+    assert.equal(s.latest().polling, true)
+    t.mock.timers.tick(10000)
+    await flush()
+  }
+  assert.equal(s.latest().result, completed)
+})
+
+test('status head_changed stops polling and retains the dispatch for inspection', async t => {
+  const dispatch = { ...target, branch: 'feature', requestId: 'request' }
+  const s = setup(t, [dispatch, dispatch, 'head_changed', queued], { ...project, target: 'macos' })
+  await s.check()
+  await s.confirm()
+  await flush()
+  assert.equal(s.latest().error, 'head_changed')
+  assert.equal(s.latest().polling, false)
+  assert.equal(s.latest().run.requestId, dispatch.requestId)
+  await s.refresh()
+  assert.equal(s.latest().result, queued)
+  assert.equal(s.latest().error, undefined)
+})
+
 for (const action of ['stop', 'dispose']) {
   test(`${action} clears a scheduled refresh`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -157,7 +209,7 @@ test('artifact filtering resets on reopen and leaves ignored paths and untracked
   await s.confirmUpload()
   assert.deepEqual(s.calls[2], ['upload_code', {
     projectDir: project.projectDir, owner: project.owner, repo: project.repo,
-    message: 'edited', includeUntracked: true, excludeArtifacts: false,
+    expectedBranch: 'main', expectedHead: null, message: 'edited', includeUntracked: true, excludeArtifacts: false,
   }])
 })
 
@@ -171,9 +223,25 @@ test('upload preview binds options and pushes without losing the lock on failure
   assert.equal(s.latest().message, 'chore: upload')
   assert.equal(s.latest().includeUntracked, false)
   await s.confirmUpload()
-  assert.deepEqual(s.calls[1], ['upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo, message: 'chore: upload', includeUntracked: false, excludeArtifacts: true }])
+  assert.deepEqual(s.calls[1], ['upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo, expectedBranch: preview.branch, expectedHead: preview.commit, message: 'chore: upload', includeUntracked: false, excludeArtifacts: true }])
   assert.equal(s.latest().error, 'behind')
   assert.deepEqual(s.locks, [true, false])
+})
+
+test('incomplete previews cannot authorize upload or single-platform dispatch', async t => {
+  for (const preview of [{ ...uploadPreview, branch: '' }, { ...uploadPreview, commit: undefined }]) {
+    const s = setup(t, [preview])
+    await s.checkUpload()
+    await s.confirmUpload()
+    assert.equal(s.latest().error, 'repo_changed')
+    assert.equal(s.calls.length, 1)
+    assert.deepEqual(s.locks, [true, false])
+  }
+  const s = setup(t, [target], { ...project, target: 'windows' })
+  await s.check()
+  await s.confirm()
+  assert.equal(s.latest().error, 'branch_missing')
+  assert.equal(s.calls.length, 1)
 })
 
 test('upload confirmation is single-use while busy', async t => {
@@ -216,7 +284,7 @@ const ensureOk = { status: 'ok', repoCreated: true, gitInitialized: true, origin
 const workflowGen = { workflow: 'release.yml', kind: 'tauri' }
 const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
 const uploadPreview = { status: 'dirty', branch: 'main', commit: null, excludedFiles: [], ignoredArtifacts: [] }
-const options = { message: 'keep this', includeUntracked: false, excludeArtifacts: false }
+const options = { message: 'keep this', includeUntracked: false, excludeArtifacts: false, expectedBranch: 'main', expectedHead: null }
 const identity = { identityName: '李明', identityEmail: 'li@example.org' }
 
 test('offline repo check leaves identity recovery available and retries preserve all options', async t => {
@@ -274,6 +342,15 @@ for (const [action, before] of [['create', uninitialized], ['link', unlinked]]) 
     await s.checkUpload()
     s.setUploadOptions(options.message, false, false)
     await Promise.all([s.confirmUpload(), s.confirmUpload()])
+    assert.equal(s.latest().phase, 'uploadConfirm')
+    assert.equal(s.latest().upload, uploadPreview)
+    assert.equal(s.latest().notice, created ? 'repo_created' : 'repo_ready')
+    assert.equal(s.latest().message, options.message)
+    assert.equal(s.latest().includeUntracked, false)
+    assert.equal(s.latest().excludeArtifacts, false)
+    assert.equal(s.calls.at(-1)[0], 'check_upload_code')
+    assert.equal(s.locks.at(-1), true)
+    await s.confirmUpload()
     assert.deepEqual(s.calls.slice(1), [
       ['check_github_repo_ready', repoArgs],
       ['create_blank_github_repo', { ...repoArgs, isPublic: false }],
@@ -283,6 +360,46 @@ for (const [action, before] of [['create', uninitialized], ['link', unlinked]]) 
     assert.deepEqual(s.locks, [true, false, true, false, true, false])
   })
 }
+
+test('cancelling the real preview keeps the created repository without uploading', async t => {
+  const preview = { ...uploadPreview, excludedFiles: ['dist/App.zip'], ignoredArtifacts: ['build/App.exe'] }
+  const s = setup(t, [repoMissing, repoMissing, ensureOk, repoReady, preview, preview])
+  await s.refreshRepo()
+  await s.checkUpload()
+  s.setPublicRepo(true)
+  await s.confirmUpload()
+  assert.equal(s.latest().upload, preview)
+  assert.equal(s.latest().publicRepo, true)
+  s.cancel()
+  await s.confirmUpload()
+  assert.equal(s.latest().notice, 'repo_created')
+  assert.equal(s.latest().repo, repoReady)
+  assert.equal(s.locks.at(-1), false)
+  await s.checkUpload()
+  assert.deepEqual(s.calls.slice(4).map(([name]) => name), ['check_upload_code', 'check_upload_code'])
+})
+
+test('repo_changed invalidates retries until a new preview is confirmed', async t => {
+  const preview = { ...uploadPreview, branch: 'feature', commit: 'a'.repeat(40) }
+  const s = setup(t, [preview, 'identity', 'behind', 'repo_changed', uploadPreview, { status: 'ok' }])
+  await s.checkUpload()
+  await s.confirmUpload()
+  await s.retryUpload(identity)
+  await s.retryUpload()
+  assert.equal(s.latest().error, 'repo_changed')
+  await s.retryUpload()
+  await s.confirmUpload()
+  assert.equal(s.calls.length, 4)
+  for (const [, args] of s.calls.slice(1)) {
+    assert.equal(args.expectedBranch, preview.branch)
+    assert.equal(args.expectedHead, preview.commit)
+  }
+  await s.checkUpload()
+  assert.equal(s.latest().upload, uploadPreview)
+  await s.confirmUpload()
+  assert.deepEqual(s.calls.at(-1), ['upload_code', { ...repoArgs, message: undefined, includeUntracked: true,
+    excludeArtifacts: true, expectedBranch: 'main', expectedHead: null }])
+})
 
 test('changed destination, unexpected existing repo or failed verification never pushes', async t => {
   for (const replies of [[unlinked], [repoMissing, { ...ensureOk, repoCreated: false }, repoReady],
@@ -329,7 +446,14 @@ test('a mismatched origin invalidates a pending sync and blocks new upload attem
 })
 
 test('upload prompts name the destination and give graphical recovery instructions', () => {
-  assert.equal(zh.cloudBuild.createUploadHint('studio/app'), '尚未创建远程仓库 studio/app，是否自动创建并上传当前代码？')
+  for (const { cloudBuild: c } of [zh, en]) {
+    for (const label of [c.createUpload, c.linkUpload, c.errors.repo_changed]) assert.match(label, /预览|preview/i)
+    assert.match(c.createdPreview, /保留|keeps/)
+    assert.match(c.linkedPreview, /保留|keeps/)
+    assert.match(c.waitingTimeout, /手动刷新|refresh manually/i)
+    assert.match(c.waitingTimeout, /Actions/)
+    assert.match(c.statusHeadChanged, /Actions/)
+  }
   assert.equal(zh.cloudBuild.identityRetry, '保存并继续上传')
   assert.equal(zh.cloudBuild.syncRetry, '同步远端更新并继续上传')
   for (const { cloudBuild: c } of [zh, en]) {
@@ -495,7 +619,7 @@ for (const platform of ['windows', 'macos']) {
     const query = { ...dispatched, owner: project.owner, repo: project.repo, target: platform }
     assert.deepEqual(s.calls, [
       ['check_cloud_build_ready', { ...project, target: platform }],
-      ['trigger_cloud_build', { ...project, target: platform, expectedHead: target.headSha }],
+      ['trigger_cloud_build', { ...project, target: platform, expectedBranch: preview.branch, expectedHead: target.headSha }],
       ['get_cloud_build_status', query], ['get_cloud_build_status', query],
     ])
     assert.equal(s.latest().polling, false)

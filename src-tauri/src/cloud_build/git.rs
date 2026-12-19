@@ -1,4 +1,4 @@
-use super::{BuildResult, CloudBuild};
+use super::{BuildResult, CloudBuild, Operation};
 use crate::repo_setup::git::{command, init, origin, Origin, HELPER};
 use std::{
     path::Path,
@@ -91,7 +91,7 @@ pub(super) async fn inspect(
     repo: &str,
     tag: &str,
     target: Option<&'static str>,
-    confirmed: Option<&str>,
+    operation: Operation<'_>,
 ) -> BuildResult<Local> {
     if !dir.join(".git").exists() {
         return Err("invalid_project");
@@ -135,8 +135,17 @@ pub(super) async fn inspect(
         return Err("detached");
     }
     let head_sha = head_res.map_err(|_| "unpushed")?;
-    if confirmed.is_some_and(|sha| sha != head_sha) {
-        return Err("head_changed");
+    let short_branch = &branch["refs/heads/".len()..];
+    if let Operation::Trigger {
+        head,
+        branch: expected,
+    } = operation
+    {
+        if head.is_some_and(|sha| sha != head_sha)
+            || (target.is_some() && (head.is_none() || expected != Some(short_branch)))
+        {
+            return Err("head_changed");
+        }
     }
     let workflow = workflow(dir, &head_sha).await?;
     if !status_res?.is_empty() {
@@ -157,7 +166,7 @@ pub(super) async fn inspect(
             head_sha,
             workflow,
             target,
-            branch: target.map(|_| branch["refs/heads/".len()..].to_owned()),
+            branch: target.map(|_| short_branch.to_owned()),
             request_id: None,
         },
         branch,

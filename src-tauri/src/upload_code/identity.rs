@@ -101,6 +101,7 @@ fn github_email(user: &Value, emails: Option<&Value>) -> UploadResult<String> {
 
 pub(super) async fn ensure(
     dir: &Path,
+    expected: &super::Revision,
     token: &str,
     name: Option<&str>,
     email: Option<&str>,
@@ -143,6 +144,7 @@ pub(super) async fn ensure(
         if let Some(value) = value {
             // 请求期间用户可能已自行配置。写入后再确认没有被 include/worktree 遮蔽。
             if missing(command(dir, false), key).await? {
+                expected.verify(dir).await?;
                 let out = git(command(dir, false).args([
                     "config",
                     "--local",
@@ -224,7 +226,11 @@ mod tests {
             assert!(out.status.success());
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        run(&["init", "-q"]);
+        run(&["init", "-q", "-b", "main"]);
+        let expected = super::super::Revision {
+            branch: "main".into(),
+            head: None,
+        };
         std::fs::write(&global, "[user]\nname = Global\n").unwrap();
         let read = || {
             let mut cmd = command(dir, false);
@@ -238,18 +244,18 @@ mod tests {
         run(&["config", "--local", EMAIL, ""]);
         assert!(missing(read(), NAME).await.unwrap());
         assert_eq!(
-            ensure(dir, "", Some("张三"), Some("bad")).await,
+            ensure(dir, &expected, "", Some("张三"), Some("bad")).await,
             Err(REQUIRED)
         );
         assert_eq!(run(&["config", "--local", NAME]), "");
-        ensure(dir, "", Some(" 张三 "), Some("a+b@example.org"))
+        ensure(dir, &expected, "", Some(" 张三 "), Some("a+b@example.org"))
             .await
             .unwrap();
         run(&["config", "--local", EMAIL, ""]);
-        ensure(dir, "", Some("Ignored"), Some("new@example.org"))
+        ensure(dir, &expected, "", Some("Ignored"), Some("new@example.org"))
             .await
             .unwrap();
-        ensure(dir, "", None, None).await.unwrap();
+        ensure(dir, &expected, "", None, None).await.unwrap();
         assert_eq!(run(&["config", "--local", NAME]), "张三");
         assert_eq!(run(&["config", "--local", EMAIL]), "new@example.org");
     }

@@ -202,10 +202,18 @@ impl Repo {
                 ])
             });
             (
-                head_log_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
-                branch_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
-                dirty_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
-                refs_handle.join().unwrap_or_else(|_| Err(error("git_failed"))),
+                head_log_handle
+                    .join()
+                    .unwrap_or_else(|_| Err(error("git_failed"))),
+                branch_handle
+                    .join()
+                    .unwrap_or_else(|_| Err(error("git_failed"))),
+                dirty_handle
+                    .join()
+                    .unwrap_or_else(|_| Err(error("git_failed"))),
+                refs_handle
+                    .join()
+                    .unwrap_or_else(|_| Err(error("git_failed"))),
             )
         });
         let (head, log) = head_and_log?;

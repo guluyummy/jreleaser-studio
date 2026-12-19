@@ -66,6 +66,66 @@ fn waiting_then_only_latest_matching_tag_push_on_exact_commit_and_workflow() {
 }
 
 #[test]
+fn dispatch_requires_exact_request_and_never_falls_back_to_push() {
+    let q = query();
+    let target = Some("macos");
+    let branch = Some("feature/build".to_owned());
+    assert!(dispatch_filter(target, branch.clone(), None).is_err());
+    assert!(dispatch_filter(None, branch.clone(), Some("abc".into())).is_err());
+    let filter = dispatch_filter(target, branch.clone(), Some("abc".into())).unwrap();
+    let base = json!({"event":"workflow_dispatch", "head_branch":branch,"head_sha":q.sha,"display_title":"JRS macos abc", "path":q.workflow,"id":1,"created_at":"2026-01-01T00:00:00Z","status":"queued"});
+    let mut latest = None;
+    for (field, other) in [
+        ("event", "push"),
+        ("head_branch", "main"),
+        ("display_title", "JRS macos abc-old"),
+        ("display_title", "JRS windows abc"),
+        ("path", ".github/workflows/other.yml"),
+    ] {
+        let mut unrelated = base.clone();
+        unrelated[field] = json!(other);
+        unrelated["id"] = json!(2);
+        select_run(
+            &q,
+            filter.as_ref(),
+            &mut latest,
+            vec![serde_json::from_value(unrelated).unwrap()],
+        )
+        .unwrap();
+        assert!(latest.is_none());
+    }
+    assert_eq!(
+        q.runs_url("api", filter.as_ref()),
+        "api/actions/runs?event=workflow_dispatch&branch=feature%2Fbuild"
+    );
+    assert_eq!(
+        q.runs_url("api", None),
+        format!("api/actions/runs?event=push&head_sha={}", q.sha)
+    );
+    let mut changed = base.clone();
+    changed["head_sha"] = json!("a".repeat(40));
+    changed["status"] = json!("completed");
+    changed["conclusion"] = json!("skipped");
+    assert_eq!(
+        select_run(
+            &q,
+            filter.as_ref(),
+            &mut latest,
+            vec![serde_json::from_value(changed).unwrap()]
+        ),
+        Err("head_changed")
+    );
+    select_run(
+        &q,
+        filter.as_ref(),
+        &mut latest,
+        vec![serde_json::from_value(base).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(latest.unwrap().id, 1);
+}
+
+#[test]
 fn matrix_jobs_keep_names_and_normalize_terminal_results() {
     let data = json!({"total_count":4,"jobs":[
         {"name":"Build (macos-latest)","status":"completed","conclusion":"success"},

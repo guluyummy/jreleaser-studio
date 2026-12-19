@@ -1,14 +1,15 @@
 import { studio, type RecentProject } from './utils/studioState'
 import { useSyncExternalStore } from 'react'
-import { blankConfig, githubRelease, configFromParsed, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
+import { blankConfig, configIsDirty, createProjectLoader, toPosix, type ProjectConfigState } from './utils/project'
 import { mergeArtifacts, repoBlocked, repoReady, runWorkflow, stageBatch, type Action, type ArtifactRecord, type CheckRepoResult } from './utils/release'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { open as openDialog, ask } from '@tauri-apps/plugin-dialog'
+import { open as openDialog, ask, message } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { dump as yamlDump, load as yamlLoad } from 'js-yaml'
+import { allowProjectSwitch, bumpVersion, dumpYaml, editorView, parseDraft, relativeOrNull, sameProject, withProjectVersion } from './utils/projectEditor'
+import { version as appVersion } from '../package.json'
 import { Activity, AlertTriangle, Box, Check, ChevronDown, ChevronRight, ChevronsUpDown, Clock, ExternalLink, File, FolderOpen, KeyRound, Loader2, OctagonX, Play, Plus, Rocket, Send, Settings, Settings2, Terminal, Trash2, X, XCircle } from 'lucide-react'
 import { translateErrors, type ErrorDiagnostic } from './utils/errorTranslator'
 import { PipelineTrack, type NodeState } from './components/PipelineTrack'
@@ -54,26 +55,6 @@ type SharedState = {
 
 const SharedContext = createContext<SharedState | null>(null)
 
-/**
- * 把版本字符串的最后一个数字段 +1：`1.0.0`→`1.0.1`，`1.2`→`1.3`，
- * `1.0.0-SNAPSHOT`→`1.0.1-SNAPSHOT`（后缀原样保留），`v1`→`v2`；
- * 空值填 `0.0.1`；无数字段时原样返回。
- */
-function bumpVersion(version: string): string {
-  const trimmed = version.trim()
-  if (!trimmed) return '0.0.1'
-  // 最后一个数字段：从尾部向前找连续数字
-  let end = trimmed.length
-  while (end > 0 && !/[0-9]/.test(trimmed[end - 1])) end -= 1
-  if (end === 0) return trimmed
-  let start = end
-  while (start > 0 && /[0-9]/.test(trimmed[start - 1])) start -= 1
-  const current = Number.parseInt(trimmed.slice(start, end), 10)
-  if (Number.isNaN(current)) return trimmed
-  return `${trimmed.slice(0, start)}${current + 1}${trimmed.slice(end)}`
-}
-
-
 function useShared(): SharedState {
   const ctx = useContext(SharedContext)
   const { t } = useI18n()
@@ -81,23 +62,9 @@ function useShared(): SharedState {
   return ctx
 }
 
-const DISTRIBUTION_KEY = 'app'
-
 function baseName(path: string): string {
   const parts = toPosix(path).split('/').filter(Boolean)
   return parts.length ? parts[parts.length - 1] : path
-}
-
-/** 计算产物相对项目目录的路径；不在目录内返回 null（由调用方提示警告）。 */
-function relativeOrNull(projectDir: string, target: string): string | null {
-  if (!projectDir) return null
-  const dir = toPosix(projectDir).replace(/\/+$/, '')
-  const file = toPosix(target)
-  if (file === dir) return null
-  if (file.startsWith(`${dir}/`)) {
-    return file.slice(dir.length + 1)
-  }
-  return null
 }
 
 const ARTIFACT_SUFFIXES = ['.tar.gz', '.dmg', '.exe', '.zip', '.msi', '.pkg', '.tgz'] as const
@@ -117,44 +84,6 @@ const ENGINE_REQUIRED_META: { key: keyof ProjectConfigState; label: string }[] =
   { key: 'homepage', label: 'links.homepage' },
   { key: 'documentation', label: 'links.documentation' },
 ]
-
-/** 仅保留 YAML 顶层中存在且非空的字段；key 顺序稳定，便于人读与测试比对。 */
-function buildConfigObject(config: ProjectConfigState): Record<string, unknown> {
-  const project: Record<string, unknown> = {}
-  if (config.name.trim()) project.name = config.name.trim()
-  if (config.version.trim()) project.version = config.version.trim()
-  if (config.description.trim()) project.description = config.description.trim()
-  if (config.copyright.trim()) project.copyright = config.copyright.trim()
-  const authors = config.authors.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
-  if (authors.length) project.authors = authors
-  if (config.license.trim()) project.license = config.license.trim()
-  const links: Record<string, string> = {}
-  if (config.homepage.trim()) links.homepage = config.homepage.trim()
-  if (config.documentation.trim()) links.documentation = config.documentation.trim()
-  if (Object.keys(links).length) project.links = links
-  if (config.javaGroupId.trim()) {
-    project.languages = { java: { groupId: config.javaGroupId.trim() } }
-  }
-
-  const obj: Record<string, unknown> = {}
-  if (Object.keys(project).length) obj.project = project
-  obj.release = { github: githubRelease(config) }
-  obj.checksum = { algorithms: ['SHA-256'] }
-
-  const artifacts = config.artifacts
-    .map((abs) => {
-      const rel = relativeOrNull(config.projectDir, abs)
-      return { path: rel ?? toPosix(abs) }
-    })
-  if (artifacts.length) {
-    obj.distributions = { [DISTRIBUTION_KEY]: { artifacts } }
-  }
-  return obj
-}
-
-function dumpYaml(config: ProjectConfigState): string {
-  return yamlDump(buildConfigObject(config), { lineWidth: 120, noRefs: true })
-}
 
 /* ---------------- 密钥管理页（保持第 2 步行为） ---------------- */
 
@@ -357,7 +286,8 @@ function ProjectPage() {
   const tp = t.project
   const { config, setConfigField, configExists, switchToProject, isDirty, saveConfig, busy: saving, setBusy,
     records, addArtifacts, staging, draft, setDraft } = useShared()
-  const [view, setView] = useState<'form' | 'yaml'>(draft === null ? 'form' : 'yaml')
+  const [selectedView, setView] = useState<'form' | 'yaml'>(() => editorView('form', draft))
+  const view = editorView(selectedView, draft)
   const [yamlError, setYamlError] = useState('')
   const [notice, setNotice] = useState('')
   // 红字提示时机（仅呈现层，不改校验与保存逻辑）：未交互过的字段不显示红字，字段失焦后为空才显示该字段红字。
@@ -524,12 +454,11 @@ function ProjectPage() {
 
   function applyYaml() {
     try {
-      const parsed = yamlLoad(yamlDraft) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const patch = parseDraft(yamlDraft, config.projectDir)
+      if (!patch) {
         setYamlError(tp.yamlNotConfigError)
         return
       }
-      const patch = { ...blankConfig(config.projectDir), ...configFromParsed(parsed, config.projectDir) }
       setConfigField(patch)
       setYamlError('')
       setDraft(null)
@@ -564,7 +493,7 @@ function ProjectPage() {
           <p className="panel-desc">{tp.description}</p>
         </div>
         <div className="segmented" role="tablist" aria-label={tp.viewLabel}>
-          <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} onClick={() => setView('form')}>
+          <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} disabled={draft !== null} onClick={() => setView('form')}>
             {tp.formTab}
           </button>
           <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} disabled={staging} onClick={switchToYaml}>
@@ -578,7 +507,7 @@ function ProjectPage() {
           <div className="field">
             <label>{tp.folderLabel}</label>
             <div className="row-actions">
-              <button type="button" className="btn btn-primary" onClick={() => void onPickDir()} disabled={saving}>
+              <button type="button" className="btn btn-primary" onClick={() => void onPickDir()} disabled={saving || staging}>
                 <FolderOpen size={14} strokeWidth={1.7} /> {tp.chooseFolder}
               </button>
               <input
@@ -746,11 +675,12 @@ function ProjectPage() {
             aria-label={tp.yamlAriaLabel}
             spellCheck={false}
           />
+          {draft !== null && <p className="field-hint field-hint-warn">{tp.resolveDraft}</p>}
           {yamlError && <p className="error-text" role="alert">{yamlError}</p>}
           <div className="form-actions save-row">
             <button type="button" className="btn btn-primary" onClick={applyYaml}>{tp.yamlApply}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => { setDraft(null); setYamlError('') }}>{tp.yamlRegenerate}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => setView('form')}>{tp.yamlBack}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => { setDraft(null); setYamlError('') }}>{draft === null ? tp.yamlRegenerate : tp.discardDraft}</button>
+            <button type="button" className="btn btn-ghost" disabled={draft !== null} onClick={() => setView('form')}>{tp.yamlBack}</button>
           </div>
           <p className="hint">{tp.yamlLiveHint}</p>
           <pre className="version-box yaml-preview" aria-label={tp.yamlLiveHint}>{generatedYaml || tp.yamlEmptyPreview}</pre>
@@ -1148,7 +1078,7 @@ function PipelinePage() {
           repoMissingItems(state, env).join(', ') || env.unknownStatus,
         ), { title: env.confirmTitle, kind: 'warning' }),
         ensure: async () => { await verifyDisk(); return runEnsure() },
-        confirmRelease: () => ask(tpl.releaseConfirmMessage(config.projectDir, destination), {
+        confirmRelease: () => ask(withProjectVersion(tpl.releaseConfirmMessage(config.projectDir, destination), t.project.versionLabel, config), {
           title: tpl.releaseConfirmTitle, kind: 'warning',
         }),
         run: async dryRun => { await verifyDisk(); await execute(dryRun) },
@@ -1372,45 +1302,63 @@ function AppShell() {
     setRecentProjects(next)
   }, [])
 
-  function switchToProject(dir: string, restoring = false) {
-    if (busy) return
-    reloadAfterRollback.current = false
-    void loader.load(dir,
-      () => invoke('read_project_config', { projectDir: dir }),
-      () => invoke('scan_project_info', { projectDir: dir }),
-      (blank, id) => {
-        setSession(id)
-        setLoading(true)
-        setFields(blank)
-        setRecords([])
-        setPending(0)
-        setDraft(null)
-        diskText.current = undefined
-        setSaved(null)
-        setConfigExists(false)
-        setPublic(true)
-        setSwitcherNotice('')
-      },
-      result => {
-        diskText.current = result.diskText
-        setFields(result.config)
-        setRecords(result.config.artifacts.map(path => ({ path, source: path })))
-        setConfigExists(result.exists)
-        setSaved(result.exists && !result.error ? result.saved : null)
-        const tp = t.project
-        const notice = result.error === 'read' ? tp.readError : result.error === 'parse' ? tp.parseError
-          : result.exists ? tp.configLoadedNotice : tp.noConfigNotice
-        const scan = result.scanFailed ? tp.scanError : result.filled.length ? t.nav.scanNotice(result.filled.join(', ')) : ''
-        setSwitcherNotice([notice, scan].filter(Boolean).join(' '))
-        if (!restoring) rememberProject(dir, { name: result.config.name || baseName(dir), owner: result.config.owner, repo: result.config.repo })
-        setLoading(false)
-      },
-    )
+  const [baseline, setBaseline] = useState(fields)
+  const switching = useRef(false)
+
+  async function switchToProject(dir: string, mode: 'open' | 'restore' | 'rollback' = 'open') {
+    if (busy || pending || switching.current || session !== loader.current()) return
+    if (mode !== 'rollback' && sameProject(config.projectDir, dir)) return
+    switching.current = true
+    setLoading(true)
+    const tp = t.project
+    try {
+      const allowed = await allowProjectSwitch(config, baseline, draft, async () => {
+        const canSave = draft === null && !!config.projectDir
+        const choice = await message(canSave ? tp.switchPrompt : tp.discardPrompt, {
+          kind: 'warning', title: t.nav.switchProject,
+          buttons: canSave
+            ? { yes: tp.saveSwitch, no: tp.discardSwitch, cancel: tp.cancelSwitch }
+            : { ok: tp.discardSwitch, cancel: tp.cancelSwitch },
+        })
+        if (choice === tp.saveSwitch) return 'save'
+        return choice === tp.discardSwitch ? 'discard' : 'cancel'
+      }, () => saveConfig(false))
+      if (!allowed) return
+      await loader.load(dir,
+        () => invoke('read_project_config', { projectDir: dir }),
+        () => invoke('scan_project_info', { projectDir: dir }),
+        (result, id) => {
+          reloadAfterRollback.current = false
+          setSession(id)
+          setDraft(null)
+          setPublic(true)
+          setBaseline(result.config)
+          diskText.current = result.diskText
+          setFields(result.config)
+          setRecords(result.config.artifacts.map(path => ({ path, source: path })))
+          setConfigExists(result.exists)
+          setSaved(result.exists && !result.error ? result.saved : null)
+          const notice = result.error === 'read' ? tp.readError : result.error === 'parse' ? tp.parseError
+            : result.exists ? tp.configLoadedNotice : tp.noConfigNotice
+          const scan = result.scanFailed ? tp.scanError : result.filled.length ? t.nav.scanNotice(result.filled.join(', ')) : ''
+          setSwitcherNotice([notice, scan].filter(Boolean).join(' '))
+          if (mode !== 'restore') rememberProject(dir, { name: result.config.name || baseName(dir), owner: result.config.owner, repo: result.config.repo })
+        },
+        config.projectDir || configIsDirty(config, baseline, draft)
+          ? error => setSwitcherNotice(dir + ' — ' + (error === 'read' ? tp.readError : tp.parseError))
+          : undefined,
+      )
+    } catch (e) {
+      setSwitcherNotice(tp.saveFailedNotice(errMsg(e)))
+    } finally {
+      switching.current = false
+      setLoading(false)
+    }
   }
 
   useEffect(() => {
     const dir = studio.snapshot().activeProjectDir
-    if (dir && !loader.current()) switchToProject(dir, true)
+    if (dir && !loader.current()) void switchToProject(dir, 'restore')
   }, [])
 
   function setConfigField(patch: Partial<ProjectConfigState>) {
@@ -1422,7 +1370,7 @@ function AppShell() {
   }
 
   async function addArtifacts(files: string[]) {
-    if (busy || loading || session !== loader.current()) return
+    if (busy || loading || switching.current || draft !== null || session !== loader.current()) return
     setPending(n => n + 1)
     try {
       await stageBatch(files,
@@ -1454,7 +1402,7 @@ function AppShell() {
     const target = toPosix(config.projectDir).replace(/\/+$/, '') + '/jreleaser.yml'
     if (configExists || fromPipeline) {
       const message = configExists ? tp.overwriteMessage(target) : tp.createMessage(target)
-      if (!(await ask(message, { title: tp.save, kind: 'warning' }))) return null
+      if (!(await ask(withProjectVersion(message, tp.versionLabel, config), { title: tp.save, kind: 'warning' }))) return null
     }
     await verifyDisk()
     const content = dumpYaml(config)
@@ -1462,6 +1410,7 @@ function AppShell() {
     if (session !== loader.current()) return null
     diskText.current = content
     setSwitcherNotice('')
+    setBaseline(config)
     setSaved(config)
     setConfigExists(true)
     return tp.savedNotice(written)
@@ -1469,9 +1418,9 @@ function AppShell() {
 
   const shared = useMemo<SharedState>(() => ({
     config, configExists, setConfigField, switchToProject, isDirty, saveConfig, verifyDisk,
-    busy, setBusy, records, addArtifacts, staging: pending > 0, stagingFailed,
+    busy: busy || loading, setBusy, records, addArtifacts, staging: pending > 0, stagingFailed,
     isPublic, setPublic, draft, setDraft,
-  }), [config, configExists, isDirty, busy, loading, session, records, pending, stagingFailed, isPublic, draft, t])
+  }), [baseline, config, configExists, isDirty, busy, loading, session, records, pending, stagingFailed, isPublic, draft, t])
 
   const [switcherOpen, setSwitcherOpen] = useState(false)
 
@@ -1500,8 +1449,7 @@ function AppShell() {
     try {
       const selected = await openDialog({ directory: true, multiple: false, title: t.project.folderLabel })
       if (typeof selected !== 'string' || !selected) return
-      setSwitcherNotice('')
-      switchToProject(selected)
+      void switchToProject(selected)
     } catch (e) {
       setSwitcherNotice(t.project.chooseFolderFailedNotice(errMsg(e)))
     }
@@ -1525,7 +1473,7 @@ function AppShell() {
             <button
               type="button"
               className="brand brand-switcher"
-              disabled={busy}
+              disabled={busy || loading || pending > 0}
               aria-haspopup="menu"
               aria-expanded={switcherOpen}
               aria-label={t.nav.switchProject}
@@ -1591,10 +1539,10 @@ function AppShell() {
           <div className="nav-caption">{t.nav.caption}</div>
           <nav aria-label={t.nav.caption} className="flex flex-col gap-1">
             {pages.map(({ id, label, icon: Icon }) => (
-              <button key={id} type="button" disabled={busy} onClick={() => {
+              <button key={id} type="button" disabled={busy || loading} onClick={() => {
                 if (reloadAfterRollback.current && (id === 'project' || id === 'pipeline')) {
                   // Preserve unsaved form edits. verifyDisk will reject stale writes.
-                  if (!isDirty) switchToProject(config.projectDir)
+                  if (!isDirty) void switchToProject(config.projectDir, 'rollback')
                   reloadAfterRollback.current = false
                 }
                 setActiveId(id)
@@ -1607,25 +1555,25 @@ function AppShell() {
             <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
               <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
             </button>
-            <div className="sidebar-footer version">v0.6.1 · macOS/Windows</div>
+            <div className="sidebar-footer version">v{appVersion} · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
           <div className="workspace-scroll">
-            <section key={`${page.id}-${session}`} className="page-content" aria-labelledby="page-title">
+            <section inert={loading} key={`${page.id}-${session}`} className="page-content" aria-labelledby="page-title">
               <div className="page-heading">
                 <h1 id="page-title">{page.label}</h1><p>{page.description}</p>
               </div>
               {switcherNotice && <p role="status" className="field-hint">{switcherNotice}</p>}
               {stateError && <p role="alert" className="error-text">{t.nav.stateError}</p>}
               {loading && <p role="status">{t.project.readingConfig}</p>}
-              {!loading && page.id === 'project' && <div inert={busy} className="contents"><ProjectPage /></div>}
-              {!loading && page.id === 'history' && (
-                <GitHistory projectDir={config.projectDir} busy={busy || pending > 0} setBusy={setBusy}
+              {page.id === 'project' && <div inert={busy || loading} className="contents"><ProjectPage /></div>}
+              {page.id === 'history' && (
+                <GitHistory projectDir={config.projectDir} busy={busy || loading || pending > 0} setBusy={setBusy}
                   onRolledBack={() => { reloadAfterRollback.current = true; setSwitcherNotice('') }} />
               )}
               {page.id === 'keys' && <KeysPage />}
-              {!loading && page.id === 'pipeline' && <PipelinePage />}
+              {page.id === 'pipeline' && <PipelinePage />}
             </section>
           </div>
         </main>

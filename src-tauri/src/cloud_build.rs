@@ -43,9 +43,21 @@ fn release_tag(version: &str) -> BuildResult<String> {
     Ok(format!("v{number}"))
 }
 
+struct BuildSpec<'a> {
+    dir: &'a Path,
+    owner: &'a str,
+    repo: &'a str,
+    tag: &'a str,
+    target: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
 enum Operation<'a> {
     Check,
-    Trigger(Option<&'a str>),
+    Trigger {
+        head: Option<&'a str>,
+        branch: Option<&'a str>,
+    },
 }
 
 async fn execute(
@@ -65,11 +77,13 @@ async fn execute(
         .canonicalize()
         .map_err(|_| "invalid_project")?;
     execute_with_remote(
-        &dir,
-        owner,
-        repo,
-        &tag,
-        dispatch::target(target)?,
+        BuildSpec {
+            dir: &dir,
+            owner,
+            repo,
+            tag: &tag,
+            target: dispatch::target(target)?,
+        },
         operation,
         remote_https_url(owner, repo),
         crate::vault::read_secret,
@@ -79,21 +93,20 @@ async fn execute(
 }
 
 async fn execute_with_remote(
-    dir: &Path,
-    owner: &str,
-    repo: &str,
-    tag: &str,
-    target: Option<&'static str>,
+    spec: BuildSpec<'_>,
     operation: Operation<'_>,
     url: String,
     read_secret: impl FnOnce() -> Result<Option<String>, String>,
     send: impl AsyncFnOnce(&dispatch::Request, &str) -> BuildResult<()>,
 ) -> BuildResult<CloudBuild> {
-    let confirmed = match operation {
-        Operation::Check => None,
-        Operation::Trigger(expected) => expected,
-    };
-    let mut local = git::inspect(dir, owner, repo, tag, target, confirmed).await?;
+    let BuildSpec {
+        dir,
+        owner,
+        repo,
+        tag,
+        target,
+    } = spec;
+    let mut local = git::inspect(dir, owner, repo, tag, target, operation).await?;
     let token = read_secret()
         .map_err(|_| "token_missing")?
         .ok_or("token_missing")?;
@@ -102,9 +115,19 @@ async fn execute_with_remote(
     }
     let remote = git::Remote::new(url, token.trim()).await?;
     remote.check(&local).await?;
-    if matches!(operation, Operation::Trigger(_)) {
-        let current =
-            git::inspect(dir, owner, repo, tag, target, Some(&local.build.head_sha)).await?;
+    if matches!(operation, Operation::Trigger { .. }) {
+        let current = git::inspect(
+            dir,
+            owner,
+            repo,
+            tag,
+            target,
+            Operation::Trigger {
+                head: Some(&local.build.head_sha),
+                branch: local.build.branch.as_deref(),
+            },
+        )
+        .await?;
         if current.branch != local.branch {
             return Err("head_changed");
         }
@@ -154,6 +177,7 @@ pub async fn trigger_cloud_build(
     version: String,
     target: Option<String>,
     expected_head: Option<String>,
+    expected_branch: Option<String>,
 ) -> Result<CloudBuild, String> {
     execute(
         &project_dir,
@@ -161,7 +185,10 @@ pub async fn trigger_cloud_build(
         &repo,
         &version,
         target.as_deref(),
-        Operation::Trigger(expected_head.as_deref()),
+        Operation::Trigger {
+            head: expected_head.as_deref(),
+            branch: expected_branch.as_deref(),
+        },
     )
     .await
     .map_err(String::from)

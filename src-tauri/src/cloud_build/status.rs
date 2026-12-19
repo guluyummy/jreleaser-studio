@@ -122,6 +122,15 @@ impl Query<'_> {
             })
     }
 
+    fn runs_url(&self, api: &str, dispatch: Option<&Dispatch>) -> String {
+        // Keep mismatched commits visible so a skipped dispatch can report head_changed.
+        let filter = match dispatch {
+            Some(d) => format!("workflow_dispatch&branch={}", percent_encode(&d.branch)),
+            None => format!("push&head_sha={}", self.sha.to_ascii_lowercase()),
+        };
+        format!("{api}/actions/runs?event={filter}")
+    }
+
     fn matches(&self, run: &Run, dispatch: Option<&Dispatch>) -> bool {
         let event_matches = match dispatch {
             None => run.event == "push" && run.head_branch.as_deref() == Some(self.tag),
@@ -132,7 +141,6 @@ impl Query<'_> {
             }
         };
         event_matches
-            && run.head_sha.eq_ignore_ascii_case(self.sha)
             && self
                 .workflow
                 .is_none_or(|path| run.path.as_deref() == Some(path))
@@ -213,7 +221,7 @@ fn dispatch_filter(
 
 #[cfg(test)]
 fn select_latest(query: &Query<'_>, latest: &mut Option<Run>, runs: Vec<Run>) {
-    select_run(query, None, latest, runs)
+    select_run(query, None, latest, runs).unwrap()
 }
 
 fn select_run(
@@ -221,62 +229,26 @@ fn select_run(
     dispatch: Option<&Dispatch>,
     latest: &mut Option<Run>,
     runs: Vec<Run>,
-) {
+) -> super::BuildResult<()> {
     for run in runs {
+        if !query.matches(&run, dispatch) {
+            continue;
+        }
+        if !run.head_sha.eq_ignore_ascii_case(query.sha) {
+            if dispatch.is_some() {
+                return Err("head_changed");
+            }
+            continue;
+        }
         // GitHub created_at 为 UTC ISO 8601，同秒按 run id 排序。
-        if query.matches(&run, dispatch)
-            && latest
-                .as_ref()
-                .is_none_or(|old| (&run.created_at, run.id) > (&old.created_at, old.id))
+        if latest
+            .as_ref()
+            .is_none_or(|old| (&run.created_at, run.id) > (&old.created_at, old.id))
         {
             *latest = Some(run);
         }
     }
-}
-
-#[test]
-fn dispatch_requires_exact_request_and_never_falls_back_to_push() {
-    use serde_json::json;
-    let q = Query {
-        owner: "owner",
-        repo: "repo",
-        sha: "66410db62a74afcc60cbded258d0abca3969d54c",
-        tag: "v1",
-        workflow: Some(".github/workflows/release.yml"),
-    };
-    let target = Some("macos");
-    let branch = Some("feature/build".to_owned());
-    assert!(dispatch_filter(target, branch.clone(), None).is_err());
-    assert!(dispatch_filter(None, branch.clone(), Some("abc".into())).is_err());
-    let filter = dispatch_filter(target, branch.clone(), Some("abc".into())).unwrap();
-    let base = json!({"event":"workflow_dispatch", "head_branch":branch,"head_sha":q.sha,"display_title":"JRS macos abc", "path":q.workflow,"id":1,"created_at":"2026-01-01T00:00:00Z","status":"queued"});
-    let mut latest = None;
-    for (field, other) in [
-        ("event", "push"),
-        ("head_sha", "different"),
-        ("head_branch", "main"),
-        ("display_title", "JRS macos abc-old"),
-        ("display_title", "JRS windows abc"),
-        ("path", ".github/workflows/other.yml"),
-    ] {
-        let mut unrelated = base.clone();
-        unrelated[field] = json!(other);
-        unrelated["id"] = json!(2);
-        select_run(
-            &q,
-            filter.as_ref(),
-            &mut latest,
-            vec![serde_json::from_value(unrelated).unwrap()],
-        );
-        assert!(latest.is_none());
-    }
-    select_run(
-        &q,
-        filter.as_ref(),
-        &mut latest,
-        vec![serde_json::from_value(base).unwrap()],
-    );
-    assert_eq!(latest.unwrap().id, 1);
+    Ok(())
 }
 
 fn job(remote: RemoteJob, token: &str) -> Result<Job, String> {
@@ -304,6 +276,8 @@ fn job(remote: RemoteJob, token: &str) -> Result<Job, String> {
     })
 }
 
+// Keep the existing flat Tauri IPC arguments for frontend callers.
+#[expect(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn get_cloud_build_status(
     owner: String,
@@ -323,7 +297,7 @@ pub async fn get_cloud_build_status(
         tag: &tag,
         workflow: workflow.as_deref(),
     };
-    if !query.valid() {
+    if !query.valid() || (dispatch.is_some() && query.workflow.is_none()) {
         return Err("invalid_input".into());
     }
     let secret = crate::vault::read_secret()
@@ -338,19 +312,12 @@ pub async fn get_cloud_build_status(
     }
 
     let api = repo_api_url(&owner, &repo);
-    let filter = match &dispatch {
-        Some(d) => format!("workflow_dispatch&branch={}", percent_encode(&d.branch)),
-        None => "push".into(),
-    };
-    let runs_url = format!(
-        "{api}/actions/runs?event={filter}&head_sha={}",
-        head_sha.to_ascii_lowercase()
-    );
+    let runs_url = query.runs_url(&api, dispatch.as_ref());
     let mut latest = None;
     for page in 1.. {
         let runs: Runs = fetch(token, &runs_url, page).await?;
         let next = more(page, runs.workflow_runs.len(), runs.total_count);
-        select_run(&query, dispatch.as_ref(), &mut latest, runs.workflow_runs);
+        select_run(&query, dispatch.as_ref(), &mut latest, runs.workflow_runs)?;
         if !next {
             break;
         }

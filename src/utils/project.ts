@@ -59,7 +59,7 @@ export function configFromParsed(parsed: unknown, projectDir: string): Partial<P
 
   const project = (root.project ?? {}) as Record<string, unknown>
   if (typeof project.name === 'string') patch.name = project.name
-  if (typeof project.version === 'string') patch.version = project.version.replace(/-SNAPSHOT$/i, '')
+  if (typeof project.version === 'string') patch.version = project.version
   if (typeof project.description === 'string') patch.description = project.description
   if (typeof project.copyright === 'string') patch.copyright = project.copyright
   if (typeof project.license === 'string') patch.license = project.license
@@ -118,13 +118,14 @@ export type ProjectLoad = {
 
 export function createProjectLoader() {
   let sequence = 0
+  let session = 0
   return {
-    current: () => sequence,
+    current: () => session,
     async load(dir: string, read: () => Promise<string | null>, scan: () => Promise<ScanProjectInfo>,
-      reset: (config: ProjectConfigState, id: number) => void, commit: (result: ProjectLoad) => void) {
+      commit: (result: ProjectLoad, id: number) => void,
+      reject?: (error: NonNullable<ProjectLoad['error']>) => void) {
       const id = ++sequence
       const saved = blankConfig(dir)
-      reset({ ...saved }, id)
       let exists = true
       let diskText: string | null | undefined
       let error: ProjectLoad['error']
@@ -142,6 +143,8 @@ export function createProjectLoader() {
         }
       } catch { error = 'read' }
       if (id !== sequence) return
+      // 初次打开仍允许手动补全。切换失败时保留旧会话和产物暂存标识。
+      if (error && (session || reject)) return reject?.(error)
       const config = { ...saved }
       const filled: string[] = []
       let scanFailed = false
@@ -155,7 +158,9 @@ export function createProjectLoader() {
           }
         }
       } catch { scanFailed = true }
-      if (id === sequence) commit({ config, saved, exists, diskText, error, filled, scanFailed })
+      if (id !== sequence) return
+      session = id
+      commit({ config, saved, exists, diskText, error, filled, scanFailed }, id)
     },
   }
 }

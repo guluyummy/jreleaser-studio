@@ -514,18 +514,42 @@ mod tests {
         let c = engine_candidates(Some(resource_dir), manifest_dir, None, None);
         // 旧布局（无双层 resources）也保留在列表中
         #[cfg(windows)]
-        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser.exe"
+            ),
+            "{c:?}"
+        );
         #[cfg(not(windows))]
-        assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Applications/JReleaser Studio.app/Contents/Resources/jreleaser/bin/jreleaser"
+            ),
+            "{c:?}"
+        );
         // 打包真实落点（双层 resources）必须命中
         #[cfg(windows)]
         assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
         #[cfg(not(windows))]
         assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/Resources/resources/jreleaser/bin/jreleaser"), "{c:?}");
         // 打包落点应排在旧布局之后、manifest 候选之前
-        let idx_double = c.iter().position(|p| p.ends_with("resources/jreleaser/bin/jreleaser") || p.ends_with("resources/jreleaser\\bin\\jreleaser.exe")).unwrap();
-        let idx_manifest = c.iter().position(|p| p.to_string_lossy().contains("/build/src-tauri")).unwrap();
-        assert!(idx_double < idx_manifest, "resource_dir 候选应优先于 manifest 候选: {c:?}");
+        let idx_double = c
+            .iter()
+            .position(|p| {
+                p.ends_with("resources/jreleaser/bin/jreleaser")
+                    || p.ends_with("resources/jreleaser\\bin\\jreleaser.exe")
+            })
+            .unwrap();
+        let idx_manifest = c
+            .iter()
+            .position(|p| p.to_string_lossy().contains("/build/src-tauri"))
+            .unwrap();
+        assert!(
+            idx_double < idx_manifest,
+            "resource_dir 候选应优先于 manifest 候选: {c:?}"
+        );
     }
 
     /// b) tauri dev：manifest_dir 即 src-tauri 目录，与 cwd 无关也必须命中。
@@ -534,23 +558,54 @@ mod tests {
         let manifest_dir = PathBuf::from("/Volumes/external/workplace/new/src-tauri");
         let c = engine_candidates(None, manifest_dir, None, None);
         #[cfg(windows)]
-        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"
+            ),
+            "{c:?}"
+        );
         #[cfg(not(windows))]
-        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"
+            ),
+            "{c:?}"
+        );
     }
 
     /// c) cwd 保留两种相对布局；且没有 cwd 时不应凭空生成 cwd 候选。
     #[test]
     fn cwd_layouts_preserved() {
         let manifest_dir = PathBuf::from("/tmp/manifest/src-tauri");
-        let with_cwd = engine_candidates(None, manifest_dir.clone(), Some(PathBuf::from("/work/proj")), None);
+        let with_cwd = engine_candidates(
+            None,
+            manifest_dir.clone(),
+            Some(PathBuf::from("/work/proj")),
+            None,
+        );
         #[cfg(not(windows))]
         {
-            assert!(has(&with_cwd, "/work/proj/src-tauri/resources/jreleaser/bin/jreleaser"), "{with_cwd:?}");
-            assert!(has(&with_cwd, "/work/proj/resources/jreleaser/bin/jreleaser"), "{with_cwd:?}");
+            assert!(
+                has(
+                    &with_cwd,
+                    "/work/proj/src-tauri/resources/jreleaser/bin/jreleaser"
+                ),
+                "{with_cwd:?}"
+            );
+            assert!(
+                has(&with_cwd, "/work/proj/resources/jreleaser/bin/jreleaser"),
+                "{with_cwd:?}"
+            );
         }
         let without = engine_candidates(None, manifest_dir, None, None);
-        assert!(!without.iter().any(|p| p.to_string_lossy().contains("/work/proj")), "{without:?}");
+        assert!(
+            !without
+                .iter()
+                .any(|p| p.to_string_lossy().contains("/work/proj")),
+            "{without:?}"
+        );
     }
 
     /// d-dev) exe 在 src-tauri/target/debug/ 下时，向上祖先应命中
@@ -558,12 +613,26 @@ mod tests {
     #[test]
     fn dev_exe_ancestors_hit_project_resources() {
         let manifest_dir = PathBuf::from("/elsewhere/src-tauri");
-        let exe = PathBuf::from("/Volumes/external/workplace/new/src-tauri/target/debug/jreleaser-desktop");
+        let exe = PathBuf::from(
+            "/Volumes/external/workplace/new/src-tauri/target/debug/jreleaser-desktop",
+        );
         let c = engine_candidates(None, manifest_dir, None, Some(exe));
         #[cfg(not(windows))]
-        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser"
+            ),
+            "{c:?}"
+        );
         #[cfg(windows)]
-        assert!(has(&c, "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
+        assert!(
+            has(
+                &c,
+                "/Volumes/external/workplace/new/src-tauri/resources/jreleaser/bin/jreleaser.exe"
+            ),
+            "{c:?}"
+        );
     }
 
     /// d-app) exe 在 Contents/MacOS/ 下时，祖先 Contents 与 .app 两级都应能
@@ -574,14 +643,21 @@ mod tests {
     #[test]
     fn app_exe_ancestors_hit_packaged_layout() {
         let manifest_dir = PathBuf::from("/build-machine/src-tauri");
-        let exe = PathBuf::from("/Applications/JReleaser Studio.app/Contents/MacOS/jreleaser-desktop");
+        let exe =
+            PathBuf::from("/Applications/JReleaser Studio.app/Contents/MacOS/jreleaser-desktop");
         let c = engine_candidates(None, manifest_dir, None, Some(exe));
         #[cfg(not(windows))]
         {
             // 祖先=.app 的 Resources/resources 布局 = 真实落点
             assert!(has(&c, "/Applications/JReleaser Studio.app/Resources/resources/jreleaser/bin/jreleaser"), "{c:?}");
             // 祖先=Contents 的 resources 布局也在列表中（顺序在前但文件不存在，无害）
-            assert!(has(&c, "/Applications/JReleaser Studio.app/Contents/resources/jreleaser/bin/jreleaser"), "{c:?}");
+            assert!(
+                has(
+                    &c,
+                    "/Applications/JReleaser Studio.app/Contents/resources/jreleaser/bin/jreleaser"
+                ),
+                "{c:?}"
+            );
         }
         #[cfg(windows)]
         {
@@ -598,16 +674,38 @@ mod tests {
         let c = engine_candidates(None, manifest_dir, None, None);
         #[cfg(windows)]
         {
-            let exe = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.exe")).expect("exe candidate");
-            let bat = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.bat")).expect("bat candidate");
-            let bare = c.iter().position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser")).expect("bare candidate");
+            let exe = c
+                .iter()
+                .position(|p| {
+                    p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.exe")
+                })
+                .expect("exe candidate");
+            let bat = c
+                .iter()
+                .position(|p| {
+                    p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser.bat")
+                })
+                .expect("bat candidate");
+            let bare = c
+                .iter()
+                .position(|p| p == &PathBuf::from("/m/src-tauri/resources/jreleaser/bin/jreleaser"))
+                .expect("bare candidate");
             assert!(exe < bat && bat < bare, "{c:?}");
         }
         #[cfg(not(windows))]
         {
-            assert!(has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser"), "{c:?}");
-            assert!(!has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.exe"), "{c:?}");
-            assert!(!has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.bat"), "{c:?}");
+            assert!(
+                has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser"),
+                "{c:?}"
+            );
+            assert!(
+                !has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.exe"),
+                "{c:?}"
+            );
+            assert!(
+                !has(&c, "/m/src-tauri/resources/jreleaser/bin/jreleaser.bat"),
+                "{c:?}"
+            );
         }
     }
 
@@ -617,15 +715,26 @@ mod tests {
     fn candidates_deduplicated_in_order() {
         let manifest_dir = PathBuf::from("/p/src-tauri");
         let exe = PathBuf::from("/p/src-tauri/target/debug/jreleaser-desktop");
-        let c = engine_candidates(None, manifest_dir.clone(), Some(PathBuf::from("/p")), Some(exe));
+        let c = engine_candidates(
+            None,
+            manifest_dir.clone(),
+            Some(PathBuf::from("/p")),
+            Some(exe),
+        );
         for (i, p) in c.iter().enumerate() {
             assert!(c[i + 1..].iter().all(|q| q != p), "重复候选 {p:?}: {c:?}");
         }
         #[cfg(not(windows))]
         {
-            let first = c.iter().position(|p| p == &PathBuf::from("/p/src-tauri/resources/jreleaser/bin/jreleaser")).unwrap();
+            let first = c
+                .iter()
+                .position(|p| p == &PathBuf::from("/p/src-tauri/resources/jreleaser/bin/jreleaser"))
+                .unwrap();
             // manifest 候选排在 cwd/exe 候选之前
-            let cwd_pos = c.iter().position(|p| p == &PathBuf::from("/p/resources/jreleaser/bin/jreleaser")).unwrap();
+            let cwd_pos = c
+                .iter()
+                .position(|p| p == &PathBuf::from("/p/resources/jreleaser/bin/jreleaser"))
+                .unwrap();
             assert!(first < cwd_pos, "{c:?}");
         }
     }

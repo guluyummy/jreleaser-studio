@@ -22,13 +22,13 @@ async fn pull_target(dir: &Path, branch: &str, remote: &str, token: &str) -> Upl
     let other_files = git::read(dir, &["ls-files", "-z", "--others"])
         .await
         .map_err(|_| FAILED)?;
-    if other_files.is_empty() {
-        return Ok(branch.to_owned());
-    }
     let target = git::fetch(dir, branch, remote, token)
         .await
         .map_err(|_| FAILED)?
         .ok_or(FAILED)?;
+    if other_files.is_empty() {
+        return Ok(target);
+    }
     let tree = git::read(dir, &["ls-tree", "-rz", "--name-only", &target])
         .await
         .map_err(|_| FAILED)?;
@@ -93,12 +93,14 @@ fn rebasing(git_dir: &Path) -> bool {
 }
 
 /// 调用方已核验 origin，并确认用户同意同步。
-pub(super) async fn pull(dir: &Path, branch: &str, remote: &str, token: &str) -> UploadResult<()> {
-    if branch.starts_with(['-', '+'])
-        || git::current_branch(dir).await.map_err(|_| FAILED)? != branch
-    {
-        return Err(FAILED);
-    }
+pub(super) async fn pull(
+    dir: &Path,
+    expected: &super::Revision,
+    remote: &str,
+    token: &str,
+) -> UploadResult<String> {
+    expected.verify(dir).await?;
+    let branch = expected.branch.as_str();
     let git_dir = git::read(dir, &["rev-parse", "--absolute-git-dir"])
         .await
         .map_err(|_| FAILED)?;
@@ -111,7 +113,11 @@ pub(super) async fn pull(dir: &Path, branch: &str, remote: &str, token: &str) ->
         return Err(FAILED);
     }
     let target = pull_target(dir, branch, remote, token).await?;
-    let head = git::head_sha(dir).await.map_err(|_| FAILED)?;
+    let head = &expected.head;
+    let fast_forward = match head {
+        Some(oid) => git::is_ancestor(dir, oid, &target).await?,
+        None => true,
+    };
     let origin = git::read(dir, &["config", "--get", "remote.origin.url"])
         .await
         .map_err(|_| FAILED)?;
@@ -122,19 +128,28 @@ pub(super) async fn pull(dir: &Path, branch: &str, remote: &str, token: &str) ->
         cmd.arg("-c")
             .arg(format!("url.{remote}.insteadOf={origin}"));
     }
-    cmd.env("GIT_EDITOR", "true").args([
-        "-c",
-        "rebase.updateRefs=false",
-        "-c",
-        "rerere.enabled=false",
-        "pull",
-        "--rebase",
-        "--no-autostash",
-        "--no-recurse-submodules",
-        "--",
-        "origin",
-        &target,
-    ]);
+    // 变基会生成新对象，用本次操作的 reflog 标记识别分支更新。
+    let action = format!(
+        "JRS-sync-{:016x}",
+        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0)
+    );
+    cmd.env("GIT_REFLOG_ACTION", &action)
+        .env("GIT_EDITOR", "true")
+        .args([
+            "-c",
+            "core.logAllRefUpdates=true",
+            "-c",
+            "rebase.updateRefs=false",
+            "-c",
+            "rerere.enabled=false",
+            "pull",
+            "--rebase",
+            "--no-autostash",
+            "--no-recurse-submodules",
+            "--",
+            "origin",
+            &target,
+        ]);
     let backup = if status(dir).await.map_err(|_| FAILED)?.is_empty() {
         None
     } else {
@@ -142,6 +157,7 @@ pub(super) async fn pull(dir: &Path, branch: &str, remote: &str, token: &str) ->
         if head.is_none() {
             return Err(FAILED);
         }
+        expected.verify(dir).await?;
         let tip = save(dir).await?;
         if !status(dir).await.map_err(|_| RECOVERY)?.is_empty() {
             return Err(RECOVERY);
@@ -149,32 +165,81 @@ pub(super) async fn pull(dir: &Path, branch: &str, remote: &str, token: &str) ->
         Some(tip)
     };
 
-    let result = git::run(&mut cmd).await;
-    let outcome = if matches!(&result, Ok(out) if out.status.success()) {
-        Ok(())
-    } else {
-        let conflict = result.as_ref().is_ok_and(|out| {
-            [&out.stdout, &out.stderr].iter().any(|bytes| {
-                let text = String::from_utf8_lossy(bytes);
-                text.contains("CONFLICT") || text.contains("could not apply")
-            })
-        });
-        if rebasing(git_dir) {
-            git::read(dir, &["rebase", "--abort"])
-                .await
-                .map_err(|_| RECOVERY)?;
-        }
-        if git::current_branch(dir).await.map_err(|_| RECOVERY)? != branch
-            || git::head_sha(dir).await.map_err(|_| RECOVERY)? != head
-            || !status(dir).await.map_err(|_| RECOVERY)?.is_empty()
-        {
-            return Err(RECOVERY);
-        }
-        Err(if conflict { "sync_conflict" } else { FAILED })
-    };
-    if let Some(tip) = backup {
-        restore(dir, &tip).await.map_err(|_| RECOVERY)?;
+    // 仅在确认恢复位置安全后才返回同步结果。此前的任何异常都要提示备份未恢复。
+    let checked = async {
+        expected.verify(dir).await?;
+        let result = git::run(&mut cmd).await;
+        let outcome = if matches!(&result, Ok(out) if out.status.success()) {
+            let synced = git::head_sha(dir).await?.ok_or("repo_changed")?;
+            if !fast_forward {
+                let last = git::read(
+                    dir,
+                    &[
+                        "reflog",
+                        "show",
+                        "-1",
+                        "--format=%H %gs",
+                        &format!("refs/heads/{branch}"),
+                    ],
+                )
+                .await?;
+
+                if !last.starts_with(&format!("{synced} {action}")) {
+                    return Err("repo_changed");
+                }
+            }
+            if git::current_branch(dir).await.map_err(|_| "repo_changed")? != branch
+                || !git::is_ancestor(dir, &target, &synced).await?
+                || (fast_forward && synced != target)
+            {
+                return Err("repo_changed");
+            }
+            Ok(synced)
+        } else {
+            let conflict = result.as_ref().is_ok_and(|out| {
+                [&out.stdout, &out.stderr].iter().any(|bytes| {
+                    let text = String::from_utf8_lossy(bytes);
+                    text.contains("CONFLICT") || text.contains("could not apply")
+                })
+            });
+            if rebasing(git_dir) {
+                git::read(dir, &["rebase", "--abort"])
+                    .await
+                    .map_err(|_| RECOVERY)?;
+            }
+            expected.verify(dir).await?;
+            if !status(dir).await.map_err(|_| RECOVERY)?.is_empty() {
+                return Err(RECOVERY);
+            }
+            Err(if conflict { "sync_conflict" } else { FAILED })
+        };
+        Ok(outcome)
     }
+    .await;
+    finish_sync(dir, expected, backup.as_deref(), checked).await
+}
+
+// 外层错误表示无法确认恢复位置，内层错误表示同步失败但已安全回到原提交。
+async fn finish_sync(
+    dir: &Path,
+    expected: &super::Revision,
+    backup: Option<&str>,
+    checked: UploadResult<UploadResult<String>>,
+) -> UploadResult<String> {
+    let Some(tip) = backup else {
+        return checked?;
+    };
+    let outcome = checked.map_err(|_| RECOVERY)?;
+    let destination = super::Revision {
+        branch: expected.branch.clone(),
+        head: outcome
+            .as_ref()
+            .ok()
+            .cloned()
+            .or_else(|| expected.head.clone()),
+    };
+    destination.verify(dir).await.map_err(|_| RECOVERY)?;
+    restore(dir, tip).await.map_err(|_| RECOVERY)?;
     outcome
 }
 
@@ -190,6 +255,13 @@ mod tests {
             .unwrap_or_else(|_| panic!("{args:?}"))
             .trim_end()
             .to_owned()
+    }
+
+    async fn revision(dir: &Path) -> crate::upload_code::Revision {
+        crate::upload_code::Revision {
+            branch: "main".into(),
+            head: git::head_sha(dir).await.unwrap(),
+        }
     }
 
     async fn setup(remote_file: &str) -> (TempDir, TempDir) {
@@ -238,6 +310,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_branch_after_backup_requires_manual_recovery() {
+        let (local, _upstream) = setup("remote").await;
+        let dir = local.path();
+        let expected = revision(dir).await;
+        dirty(dir).await;
+        let tip = save(dir).await.unwrap();
+        run(dir, &["checkout", "-b", "other"]).await;
+        for checked in [
+            Err("repo_changed"),
+            Err("git_failed"),
+            Ok(Ok(expected.head.clone().unwrap())),
+            Ok(Err("sync_conflict")),
+        ] {
+            assert_eq!(
+                finish_sync(dir, &expected, Some(&tip), checked).await,
+                Err(RECOVERY)
+            );
+            assert_eq!(stash_tip(dir).await.unwrap(), tip);
+            assert!(status(dir).await.unwrap().is_empty());
+            assert_eq!(run(dir, &["show", ":tracked"]).await, "base");
+        }
+        assert_eq!(
+            finish_sync(dir, &expected, None, Err("repo_changed")).await,
+            Err("repo_changed")
+        );
+        run(dir, &["checkout", "main"]).await;
+        restore(dir, &tip).await.unwrap();
+        assert_restored(dir).await;
+    }
+
+    #[tokio::test]
     async fn behind_restores_index_worktree_and_untracked_with_ssh_origin() {
         let (local, upstream) = setup("remote").await;
         let dir = local.path();
@@ -245,9 +348,14 @@ mod tests {
         fs::write(dir.join(".git/info/exclude"), "*.dmg\n").unwrap();
         fs::write(dir.join("other.dmg"), "installer").unwrap();
         dirty(dir).await;
-        pull(dir, "main", upstream.path().to_str().unwrap(), "fake")
-            .await
-            .unwrap();
+        pull(
+            dir,
+            &revision(dir).await,
+            upstream.path().to_str().unwrap(),
+            "fake",
+        )
+        .await
+        .unwrap();
         assert_eq!(fs::read(dir.join("remote")).unwrap(), b"upstream");
         assert_eq!(fs::read(dir.join("other.dmg")).unwrap(), b"installer");
         assert_eq!(
@@ -267,7 +375,13 @@ mod tests {
         let before = git::head_sha(dir).await.unwrap();
         dirty(dir).await;
         assert_eq!(
-            pull(dir, "main", upstream.path().to_str().unwrap(), "fake").await,
+            pull(
+                dir,
+                &revision(dir).await,
+                upstream.path().to_str().unwrap(),
+                "fake"
+            )
+            .await,
             Err("sync_conflict")
         );
         assert_eq!(git::head_sha(dir).await.unwrap(), before);
@@ -282,7 +396,13 @@ mod tests {
         let dir = local.path();
         dirty(dir).await;
         assert_eq!(
-            pull(dir, "main", upstream.path().to_str().unwrap(), "fake").await,
+            pull(
+                dir,
+                &revision(dir).await,
+                upstream.path().to_str().unwrap(),
+                "fake"
+            )
+            .await,
             Err("sync_conflict")
         );
         assert_restored(dir).await;
@@ -294,7 +414,13 @@ mod tests {
         let dir = local.path();
         dirty(dir).await;
         assert_eq!(
-            pull(dir, "main", upstream.path().to_str().unwrap(), "fake").await,
+            pull(
+                dir,
+                &revision(dir).await,
+                upstream.path().to_str().unwrap(),
+                "fake"
+            )
+            .await,
             Err(RECOVERY)
         );
         for (spec, expected) in [
@@ -316,7 +442,13 @@ mod tests {
         let before = git::head_sha(dir).await.unwrap();
         dirty(dir).await;
         assert_eq!(
-            pull(dir, "main", upstream.path().to_str().unwrap(), "fake").await,
+            pull(
+                dir,
+                &revision(dir).await,
+                upstream.path().to_str().unwrap(),
+                "fake"
+            )
+            .await,
             Err("sync_conflict")
         );
         assert_eq!(git::head_sha(dir).await.unwrap(), before);
@@ -331,7 +463,7 @@ mod tests {
         dirty(dir).await;
         let missing = upstream.path().join("absent");
         assert_eq!(
-            pull(dir, "main", missing.to_str().unwrap(), "fake").await,
+            pull(dir, &revision(dir).await, missing.to_str().unwrap(), "fake").await,
             Err(FAILED)
         );
         assert_restored(dir).await;

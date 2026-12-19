@@ -19,20 +19,21 @@ test('reverting edits restores clean state while pending drafts and changed arti
 function workspace() {
   const loader = createProjectLoader()
   const commits = []
+  const errors = []
   let form
   return {
-    commits, loader,
+    commits, loader, errors,
     get form() { return form },
     open(dir, read = async () => null, scan = async () => ({})) {
-      return loader.load(dir, read, scan, blank => { form = blank }, result => {
+      return loader.load(dir, read, scan, result => {
         form = result.config
         commits.push(result)
-      })
+      }, form ? error => errors.push(error) : undefined)
     },
   }
 }
 
-test('reset immediately, then fill YAML gaps from scan without changing the saved baseline', async () => {
+test('keep current form while loading, then fill YAML gaps from scan without changing the saved baseline', async () => {
   const app = workspace()
   await app.open('/A', async () => 'project: {name: old, license: MIT}\ndistributions: {app: {artifacts: [old.zip]}}')
   assert.deepEqual(app.form.artifacts, ['/A/old.zip'])
@@ -44,7 +45,7 @@ test('reset immediately, then fill YAML gaps from scan without changing the save
     order.push('scan')
     return { name: 'scan', owner: 'wrong', repo: 'repo', version: '1.2' }
   })
-  assert.deepEqual(app.form, blankConfig('/B'))
+  assert.deepEqual(app.form.artifacts, ['/A/old.zip'])
   await task
   assert.deepEqual(order, ['read', 'scan'])
   assert.deepEqual(app.form, { ...blankConfig('/B'), owner: 'org', repo: 'repo', version: '1.2', name: 'yaml' })
@@ -73,17 +74,34 @@ for (const phase of ['read', 'scan']) {
   })
 }
 
-test('read and parse errors protect potential existing files and do not carry over old state', async () => {
+test('failed switch preserves edits, artifacts and the active session until a successful retry', async () => {
   const app = workspace()
-  await app.open('/A', async () => 'project: {name: stale}')
+  await app.open('/A')
+  const id = app.loader.current()
+  app.form.description = 'unsaved'
+  app.form.artifacts = ['/A/new.zip']
+  await app.open('/B', async () => { throw Error() })
+  await app.open('/C', async () => 'project: [')
+  assert.deepEqual(app.errors, ['read', 'parse'])
+  assert.equal(app.loader.current(), id)
+  assert.equal(app.commits.length, 1)
+  assert.deepEqual(app.form, { ...blankConfig('/A'), description: 'unsaved', artifacts: ['/A/new.zip'] })
+  await app.open('/B', async () => null, async () => { throw Error() })
+  assert.equal(app.commits.at(-1).scanFailed, true)
+  assert.notEqual(app.loader.current(), id)
+})
+
+test('initial read and parse errors protect existing files and allow scan fallback', async () => {
+  const app = workspace()
   await app.open('/B', async () => { throw Error() }, async () => ({ repo: 'new' }))
   assert.equal(app.commits.at(-1).error, 'read')
   assert.equal(app.commits.at(-1).exists, true)
   assert.equal(app.form.repo, 'new')
-  await app.open('/C', async () => 'project: [', async () => { throw Error() })
-  assert.equal(app.commits.at(-1).error, 'parse')
-  assert.equal(app.commits.at(-1).scanFailed, true)
-  assert.deepEqual(app.form, blankConfig('/C'))
+  const fresh = workspace()
+  await fresh.open('/C', async () => 'project: [', async () => { throw Error() })
+  assert.equal(fresh.commits.at(-1).error, 'parse')
+  assert.equal(fresh.commits.at(-1).scanFailed, true)
+  assert.deepEqual(fresh.form, blankConfig('/C'))
 })
 
 test('stale staging result cannot merge into another project or start a second copy', async () => {

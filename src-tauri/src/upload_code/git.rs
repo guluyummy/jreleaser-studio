@@ -100,12 +100,19 @@ async fn worktree_status(dir: &Path) -> UploadResult<WorktreeStatus> {
     let mut excluded = Vec::new();
     for entry in out.split_terminator('\0') {
         let path = entry.get(3..).ok_or("git_failed")?;
-        // 删除不引入文件内容。尤其要保留 git rm --cached 的删除记录。
-        if entry.starts_with('D') || entry.as_bytes()[1] == b'D' {
+        // D  是明确的暂存删除，空格 D 是普通工作区删除。MD/AD 仍有暂存对象。
+        if entry.starts_with('D') || entry.starts_with(" D") {
             continue;
         }
-        let meta = std::fs::symlink_metadata(dir.join(path)).map_err(|_| "git_failed")?;
-        if artifact(path) || (meta.is_file() && meta.len() >= LARGE_FILE) {
+        let deleted = entry.as_bytes()[1] == b'D';
+        let large = if deleted {
+            let size = read(dir, &["cat-file", "-s", &format!(":0:{path}")]).await?;
+            size.trim().parse::<u64>().map_err(|_| "git_failed")? >= LARGE_FILE
+        } else {
+            let meta = std::fs::symlink_metadata(dir.join(path)).map_err(|_| "git_failed")?;
+            meta.is_file() && meta.len() >= LARGE_FILE
+        };
+        if artifact(path) || large {
             excluded.push(path.to_owned());
         }
     }
@@ -116,7 +123,10 @@ async fn worktree_status(dir: &Path) -> UploadResult<WorktreeStatus> {
     })
 }
 
-pub(super) async fn upload_preview(dir: &Path, include_ignored: bool) -> UploadResult<WorktreeStatus> {
+pub(super) async fn upload_preview(
+    dir: &Path,
+    include_ignored: bool,
+) -> UploadResult<WorktreeStatus> {
     if !include_ignored {
         return worktree_status(dir).await;
     }
@@ -154,21 +164,36 @@ fn input(bytes: &[u8]) -> UploadResult<Stdio> {
     Ok(file.into())
 }
 
+fn allowed_paths(excluded: &[String]) -> Vec<u8> {
+    let mut paths = String::from(".\0");
+    for path in excluded {
+        paths.push_str(&format!(":(top,exclude,literal){path}\0"));
+    }
+    paths.into_bytes()
+}
+
 // 真实暂存区可能已经含有安装包。用 HEAD 和允许的暂存差异构建独立提交索引，
 // 被排除的暂存内容仍留在原索引。复查 Git 对象大小，覆盖扫描后文件变大的情况。
-async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> UploadResult<()> {
-    let raw = read(
-        dir,
-        &[
-            "diff",
-            "--cached",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "-z",
-        ],
-    )
+async fn filtered_index(
+    dir: &Path,
+    staged: &Path,
+    index: &Path,
+    excluded: &[String],
+    expected: &super::Revision,
+) -> UploadResult<()> {
+    let out = run(local(dir).env("GIT_INDEX_FILE", staged).args([
+        "diff",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+    ]))
     .await?;
+    if !out.status.success() {
+        return Err("git_failed");
+    }
+    let raw = String::from_utf8(out.stdout).map_err(|_| "git_failed")?;
     let excluded_set: std::collections::HashSet<&str> =
         excluded.iter().map(String::as_str).collect();
     let mut fields = raw.split_terminator('\0');
@@ -203,14 +228,10 @@ async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> Upload
                 .lines()
                 .any(|s| s.parse::<u64>().map_or(true, |n| n >= LARGE_FILE))
         {
-            return Err("head_changed");
+            return Err("repo_changed");
         }
     }
-    let base = if head_sha(dir).await?.is_some() {
-        "HEAD"
-    } else {
-        "--empty"
-    };
+    let base = expected.head.as_deref().unwrap_or("--empty");
     if !run(local(dir)
         .env("GIT_INDEX_FILE", index)
         .args(["read-tree", base]))
@@ -227,14 +248,47 @@ async fn filtered_index(dir: &Path, index: &Path, excluded: &[String]) -> Upload
     {
         return Err("git_failed");
     }
+    // 按路径同步提交树，包含 add 后恰好恢复为 HEAD 的源码。排除项保留真实暂存版本。
+    let tree = run(local(dir).env("GIT_INDEX_FILE", index).arg("write-tree")).await?;
+    if !tree.status.success() {
+        return Err("git_failed");
+    }
+    let tree = String::from_utf8(tree.stdout).map_err(|_| "git_failed")?;
+    // 带路径的 reset 只更新索引，即使空仓库没有匹配路径也能成功。
+    let mut reset = local(dir);
+    reset
+        .args([
+            "reset",
+            "-q",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            tree.trim(),
+        ])
+        .stdin(input(&allowed_paths(excluded))?);
+    expected.verify(dir).await?;
+    if !run(&mut reset).await?.status.success() {
+        return Err("git_failed");
+    }
     Ok(())
 }
 
 /// 当前 HEAD 的提交 SHA；尚无任何提交的空仓库返回 `None`。
 pub(super) async fn head_sha(dir: &Path) -> UploadResult<Option<String>> {
-    let out = run(local(dir).args(["rev-parse", "--verify", "HEAD^{commit}"])).await?;
+    let out = run(local(dir).args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).await?;
     if !out.status.success() {
-        return Ok(None);
+        let branch = current_branch(dir).await?;
+        let check = run(local(dir).args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ]))
+        .await?;
+        return if out.status.code() == Some(1) && check.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            Err("git_failed")
+        };
     }
     let sha = String::from_utf8(out.stdout).map_err(|_| "git_failed")?;
     let sha = sha.trim_end_matches(['\r', '\n']).to_owned();
@@ -253,6 +307,7 @@ pub(super) async fn head_sha(dir: &Path) -> UploadResult<Option<String>> {
 /// - 提交身份缺失时返回 `identity`，提示用户先配置用户名/邮箱。
 pub(super) async fn commit_all(
     dir: &Path,
+    expected: &super::Revision,
     message: &str,
     include_untracked: bool,
     exclude_artifacts: bool,
@@ -264,14 +319,21 @@ pub(super) async fn commit_all(
     let stage = if include_untracked { "-A" } else { "-u" };
     let mut add = local(dir);
     add.args(["add", stage]);
-    if exclude_artifacts && !status.excluded.is_empty() {
-        let mut paths = String::from(".\0");
-        for path in &status.excluded {
-            paths.push_str(&format!(":(top,exclude,literal){path}\0"));
+    let temp = tempfile::tempdir().map_err(|_| "git_failed")?;
+    let staged_index = temp.path().join("staged");
+    if exclude_artifacts {
+        let path = read(dir, &["rev-parse", "--git-path", "index"]).await?;
+        let real = dir.join(path.trim_end_matches(['\r', '\n']));
+        if real.try_exists().map_err(|_| "git_failed")? {
+            std::fs::copy(real, &staged_index).map_err(|_| "git_failed")?;
         }
-        add.args(["--pathspec-from-file=-", "--pathspec-file-nul"])
-            .stdin(input(paths.as_bytes())?);
+        add.env("GIT_INDEX_FILE", &staged_index);
     }
+    if exclude_artifacts && !status.excluded.is_empty() {
+        add.args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(input(&allowed_paths(&status.excluded))?);
+    }
+    expected.verify(dir).await?;
     let staged = run(&mut add).await?;
     if !staged.status.success() {
         return Err("git_failed");
@@ -279,11 +341,9 @@ pub(super) async fn commit_all(
     // 暂存后仍无内容（例如只剩被忽略文件）：不提交。
     let mut diff = local(dir);
     let mut commit = local(dir);
-    let temp;
     if exclude_artifacts {
-        temp = tempfile::tempdir().map_err(|_| "git_failed")?;
         let index = temp.path().join("index");
-        filtered_index(dir, &index, &status.excluded).await?;
+        filtered_index(dir, &staged_index, &index, &status.excluded, expected).await?;
         diff.env("GIT_INDEX_FILE", &index);
         commit.env("GIT_INDEX_FILE", &index);
     }
@@ -301,6 +361,7 @@ pub(super) async fn commit_all(
             message.to_owned()
         }
     };
+    expected.verify(dir).await?;
     let committed = run(commit
         .env("GIT_EDITOR", "true")
         .args(["commit", "-m", &message]))
@@ -364,31 +425,22 @@ pub(super) async fn fetch_sync_state(
     Ok(SyncState::Diverged)
 }
 
-/// 提交后的推送前复检 + 推送。`committed/head` 用于区分“刚提交的新 HEAD”
-/// 与“本来就干净的旧 HEAD”，推送失败时绝不改写本地（不 reset/stash）。
+/// 即使没有创建新提交，也只能推送已核验的对象。
 pub(super) async fn push(
     dir: &Path,
-    branch: &str,
+    expected: &super::Revision,
     remote: &str,
     token: &str,
-    committed: bool,
-    expected_head: Option<&str>,
 ) -> UploadResult<()> {
-    // 推送前再确认一次远端没有新提交：提交动作本身不拉远端，
-    // 两次体检之间远端可能又前进了，必须拦截而不是覆盖。
-    match fetch_sync_state(dir, branch, remote, token).await? {
+    let head = expected.head.as_deref().ok_or("empty")?;
+    let state = fetch_sync_state(dir, &expected.branch, remote, token).await;
+    expected.verify(dir).await?;
+    match state? {
         SyncState::InSync | SyncState::NoRemote => (),
         SyncState::Behind => return Err("behind"),
         SyncState::Diverged => return Err("diverged"),
     }
-    // 本次提交了新内容时，确认 HEAD 就是我们刚提交的那个，防止并发改动被推出去。
-    if committed {
-        let current = head_sha(dir).await?.ok_or("git_failed")?;
-        if Some(current.as_str()) != expected_head {
-            return Err("head_changed");
-        }
-    }
-    push_branch(dir, branch, remote, token).await
+    push_branch(dir, head, &expected.branch, remote, token).await
 }
 
 pub(super) fn authed(dir: &Path, token: &str) -> Command {
@@ -426,7 +478,11 @@ pub(super) async fn fetch(
 ) -> UploadResult<Option<String>> {
     if branch.is_empty()
         || branch.starts_with('-')
-        || branch.contains(|c: char| c.is_control() || c.is_whitespace() || matches!(c, ':' | '~' | '^' | '?' | '*' | '[' | '\\'))
+        || branch.contains(|c: char| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, ':' | '~' | '^' | '?' | '*' | '[' | '\\')
+        })
     {
         return Err("git_failed");
     }
@@ -486,16 +542,12 @@ fn fetch_error(out: &Output) -> &'static str {
     "fetch_failed"
 }
 
-async fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> UploadResult<bool> {
-    let out = run(
-        local(dir).args([
-            "merge-base",
-            "--is-ancestor",
-            ancestor,
-            descendant,
-        ]),
-    )
-    .await?;
+pub(super) async fn is_ancestor(
+    dir: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> UploadResult<bool> {
+    let out = run(local(dir).args(["merge-base", "--is-ancestor", ancestor, descendant])).await?;
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -509,11 +561,12 @@ async fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> UploadResu
 /// GitHub 核对再重试，避免重复推送。
 async fn push_branch(
     dir: &Path,
+    head: &str,
     branch: &str,
     remote: &str,
     token: &str,
 ) -> UploadResult<()> {
-    let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let spec = format!("{head}:refs/heads/{branch}");
     let out = run(authed(dir, token).args([
         "push",
         "--porcelain",
@@ -558,20 +611,21 @@ fn classify_push(out: &Output, spec: &str) -> UploadResult<()> {
         return match flag {
             // `=` = already up to date（成功）；` `/`*`/`+` = 成功推送/新建/强制更新。
             Some("*") | Some("+") | Some(" ") | Some("=") if out.status.success() => Ok(()),
-            Some("!") if summary.contains("already up to date")
-                || summary.contains("[up to date]") =>
+            Some("!")
+                if summary.contains("already up to date") || summary.contains("[up to date]") =>
             {
                 Ok(())
             }
-            Some("!") if summary.contains("fetch first")
-                || non_fast_forward(&summary)
-                || non_fast_forward(&stderr)
-                || summary.contains("failed to push some refs") =>
+            Some("!")
+                if summary.contains("fetch first")
+                    || non_fast_forward(&summary)
+                    || non_fast_forward(&stderr)
+                    || summary.contains("failed to push some refs") =>
             {
                 Err("diverged")
             }
-            Some("!") if summary.contains("[rejected]")
-                || summary.contains("[remote rejected]") =>
+            Some("!")
+                if summary.contains("[rejected]") || summary.contains("[remote rejected]") =>
             {
                 Err("push_rejected")
             }
@@ -619,4 +673,3 @@ fn auth_error(out: &Output) -> bool {
     .iter()
     .any(|s| text.contains(s))
 }
-

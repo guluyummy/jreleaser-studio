@@ -48,7 +48,7 @@ fn add_workflows(path: &Path, files: &[&str]) {
 }
 
 async fn inspect(path: &Path) -> BuildResult<git::Local> {
-    git::inspect(path, "owner", "repo", "v1", None, None).await
+    git::inspect(path, "owner", "repo", "v1", None, Operation::Check).await
 }
 
 async fn fixture() -> (
@@ -76,11 +76,13 @@ async fn check_is_read_only_and_trigger_accepts_optional_confirmation() {
     let (dir, bare, _, local) = fixture().await;
     let execute = |operation| {
         execute_with_remote(
-            dir.path(),
-            "owner",
-            "repo",
-            "v1",
-            None,
+            BuildSpec {
+                dir: dir.path(),
+                owner: "owner",
+                repo: "repo",
+                tag: "v1",
+                target: None,
+            },
             operation,
             bare.path().to_str().unwrap().to_owned(),
             || Ok(Some("test-only".into())),
@@ -90,13 +92,23 @@ async fn check_is_read_only_and_trigger_accepts_optional_confirmation() {
     let preview = execute(Operation::Check).await.unwrap();
     assert_eq!(preview.head_sha, local.build.head_sha);
     assert_eq!(
-        execute(Operation::Trigger(Some("wrong"))).await.err(),
+        execute(Operation::Trigger {
+            head: Some("wrong"),
+            branch: None
+        })
+        .await
+        .err(),
         Some("head_changed")
     );
     for path in [dir.path(), bare.path()] {
         assert!(run(path, &["tag"]).is_empty());
     }
-    let result = execute(Operation::Trigger(None)).await.unwrap();
+    let result = execute(Operation::Trigger {
+        head: None,
+        branch: None,
+    })
+    .await
+    .unwrap();
     assert_eq!(result.head_sha, preview.head_sha);
     for path in [dir.path(), bare.path()] {
         assert_eq!(run(path, &["rev-parse", "v1"]), preview.head_sha);
@@ -107,12 +119,20 @@ async fn check_is_read_only_and_trigger_accepts_optional_confirmation() {
 async fn dispatch_checks_pushed_branch_and_ignores_existing_tags() {
     let (dir, bare, remote, _) = fixture().await;
     let p = dir.path();
-    let inspect_single = || git::inspect(p, "owner", "repo", "v1", Some("windows"), None);
+    let inspect_single =
+        || git::inspect(p, "owner", "repo", "v1", Some("windows"), Operation::Check);
     assert_eq!(inspect_single().await.err(), Some("dispatch_unsupported"));
     fs::remove_file(workflow_file(p)).unwrap();
     generate_workflow_template(p.to_str().unwrap()).unwrap();
     let source = fs::read_to_string(workflow_file(p)).unwrap();
-    for key in ["request_id:", "target:", "version:", "run-name:", "if:"] {
+    for key in [
+        "expected_sha:",
+        "request_id:",
+        "target:",
+        "version:",
+        "run-name:",
+        "if:",
+    ] {
         assert_eq!(
             dispatch::validate(&source.replace(key, "# disabled:")),
             Err("dispatch_unsupported")
@@ -126,11 +146,13 @@ async fn dispatch_checks_pushed_branch_and_ignores_existing_tags() {
     let url = bare.path().to_str().unwrap();
     run(p, &["push", url, "feature/build", "v1"]);
     let preview = execute_with_remote(
-        p,
-        "owner",
-        "repo",
-        "v1",
-        Some("windows"),
+        BuildSpec {
+            dir: p,
+            owner: "owner",
+            repo: "repo",
+            tag: "v1",
+            target: Some("windows"),
+        },
         Operation::Check,
         url.into(),
         || Ok(Some("test-only".into())),
@@ -139,14 +161,44 @@ async fn dispatch_checks_pushed_branch_and_ignores_existing_tags() {
     .await
     .unwrap();
     assert!(preview.request_id.is_none());
+    let sha = Some(preview.head_sha.as_str());
+    let branch = preview.branch.as_deref();
+    for (head, branch) in [
+        (None, None),
+        (None, branch),
+        (sha, None),
+        (sha, Some("main")),
+        (Some("wrong"), branch),
+    ] {
+        let result = execute_with_remote(
+            BuildSpec {
+                dir: p,
+                owner: "owner",
+                repo: "repo",
+                tag: "v1",
+                target: Some("windows"),
+            },
+            Operation::Trigger { head, branch },
+            url.into(),
+            || panic!("invalid confirmation must not read credentials"),
+            async |_, _| panic!("invalid confirmation must not dispatch"),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "head_changed");
+    }
     let mut sent = None;
     let triggered = execute_with_remote(
-        p,
-        "owner",
-        "repo",
-        "v1",
-        Some("windows"),
-        Operation::Trigger(Some(&preview.head_sha)),
+        BuildSpec {
+            dir: p,
+            owner: "owner",
+            repo: "repo",
+            tag: "v1",
+            target: Some("windows"),
+        },
+        Operation::Trigger {
+            head: Some(&preview.head_sha),
+            branch: preview.branch.as_deref(),
+        },
         url.into(),
         || Ok(Some("test-only".into())),
         async |request, _| {
@@ -171,12 +223,34 @@ async fn dispatch_checks_pushed_branch_and_ignores_existing_tags() {
     );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&request.body).unwrap(),
-        serde_json::json!({"ref":"feature/build", "inputs":{"target":"windows", "version":"v1", "request_id":request.id}})
+        serde_json::json!({"ref":"feature/build", "inputs":{"target":"windows", "version":"v1", "request_id":request.id,"expected_sha":preview.head_sha}})
     );
     assert_eq!(
         run(bare.path(), &["rev-parse", "v1"]),
         run(p, &["rev-parse", "HEAD~"])
     );
+}
+
+fn assert_dispatch_contract(source: &str) {
+    assert_eq!(dispatch::validate(source), Ok(()));
+    for platform in ["macos", "windows"] {
+        let old = format!("github.event_name == 'push' || inputs.target == 'all' || inputs.target == '{platform}'");
+        let guarded =
+            format!("({old}) && (!inputs.expected_sha || inputs.expected_sha == github.sha)");
+        assert_eq!(
+            dispatch::validate(&source.replace(&guarded, &old)),
+            Err("dispatch_unsupported")
+        );
+    }
+    assert_eq!(
+        dispatch::validate(&source.replace("expected_sha:", "other:")),
+        Err("dispatch_unsupported")
+    );
+}
+
+#[test]
+fn repository_workflow_binds_dispatch_sha() {
+    assert_dispatch_contract(include_str!("../../../.github/workflows/release.yml"));
 }
 
 #[test]
@@ -259,9 +333,19 @@ async fn compares_live_branch_and_confirmed_sha() {
     assert_eq!(remote.check(&local).await, Err("unpushed"));
     run(p, &["commit", "--allow-empty", "-m", "changed"]);
     assert_eq!(
-        git::inspect(p, "owner", "repo", "v1", None, Some(&local.build.head_sha))
-            .await
-            .err(),
+        git::inspect(
+            p,
+            "owner",
+            "repo",
+            "v1",
+            None,
+            Operation::Trigger {
+                head: Some(&local.build.head_sha),
+                branch: None
+            }
+        )
+        .await
+        .err(),
         Some("head_changed")
     );
     assert_eq!(remote.publish(p, &local.build).await, Err("head_changed"));
@@ -374,6 +458,7 @@ fn template_tauri_project_generates_tauri_workflow() {
         .unwrap()
         .ends_with("release.yml"));
     let content = fs::read_to_string(&expected).unwrap();
+    assert_dispatch_contract(&content);
     let lower = content.to_ascii_lowercase();
     assert!(lower.contains("macos"), "Tauri template must mention macOS");
     assert!(
@@ -393,6 +478,7 @@ fn template_generic_project_generates_generic_workflow() {
     assert_eq!(result.kind, WorkflowKind::Generic);
     assert_eq!(result.kind, "generic");
     let content = fs::read_to_string(workflow_file(dir.path())).unwrap();
+    assert_dispatch_contract(&content);
     assert!(content.contains("v*"));
     assert!(content.contains("contents: read"));
     assert!(content.contains("TODO"));

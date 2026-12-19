@@ -163,7 +163,10 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
         <span className={failed || operationError || issue === 'tag_exists' ? 'status-dot status-dot-fail' : success ? 'status-dot status-dot-ok' : 'status-dot'} />
         {p.overallStatus}{overall}{run && (polling ? ' · ' + c.polling : result?.status !== 'completed' && ' · ' + c.stopped)}
       </p>
-      {issue && issue !== repoError && !['dirty', 'workflow_missing'].includes(issue) && <p className="error-text" role="alert">{describe(issue)}</p>}
+      {state.waitingTimedOut && <p className="field-hint" role="status">{c.waitingTimeout}</p>}
+      {issue && issue !== repoError && !['dirty', 'workflow_missing'].includes(issue) && <p className="error-text" role="alert">
+        {run && issue === 'head_changed' ? c.statusHeadChanged : describe(issue)}
+      </p>}
       {uploadRetry === 'identity' && <form className="cb-identity" onSubmit={event => {
         event.preventDefault()
         const fields = new FormData(event.currentTarget)
@@ -222,7 +225,9 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
     }}>
       <h2 id="cb-upload-title">{uploadSetup === 'create' ? c.createUploadHint(`${owner}/${repo}`) : c.uploadConfirm}</h2>
       {uploadSetup && <p>{uploadSetup === 'create' ? c.createUploadDetails : c.linkUploadHint(`${owner}/${repo}`)}</p>}
-      <p>{c.uploadWarning}</p>
+      {upload && notice === 'repo_created' && <p><strong>{c.createdPreview}</strong></p>}
+      {upload && notice === 'repo_ready' && <p><strong>{c.linkedPreview}</strong></p>}
+      {upload && <p>{c.uploadWarning}</p>}
       <dl>
         <dt>{c.repository}</dt><dd><strong>{owner}/{repo}</strong></dd>
         {uploadSetup === 'create' && <><dt>{c.visibility}</dt><dd>
@@ -231,6 +236,7 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
             <option value="private">{c.private}</option><option value="public">{c.public}</option>
           </select>
         </dd></>}
+        {upload && notice === 'repo_created' && <><dt>{c.visibility}</dt><dd>{publicRepo ? c.public : c.private}</dd></>}
         {upload && <>
         <dt>{c.branch}</dt><dd>{upload.branch}</dd>
         <dt>{c.worktree}</dt><dd>{upload.status === 'clean' ? c.worktreeClean : c.worktreeDirty}</dd>

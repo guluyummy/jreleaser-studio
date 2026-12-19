@@ -52,11 +52,10 @@ pub fn save_secret(token: String) -> Result<String, String> {
     if token.is_empty() {
         return Err("GitHub Token 不能为空".to_string());
     }
-    entry()
-        .and_then(|e| {
-            e.set_password(token)
-                .map_err(|err| format!("保存到系统钥匙串失败: {err}"))
-        })?;
+    entry().and_then(|e| {
+        e.set_password(token)
+            .map_err(|err| format!("保存到系统钥匙串失败: {err}"))
+    })?;
     Ok(mask(token))
 }
 

@@ -17,10 +17,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// 模板种类，序列化为短码 `"tauri"` / `"generic"`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkflowKind {
     Tauri,
+    #[default]
     Generic,
 }
 
@@ -38,12 +39,6 @@ impl WorkflowKind {
             WorkflowKind::Tauri => "tauri",
             WorkflowKind::Generic => "generic",
         }
-    }
-}
-
-impl Default for WorkflowKind {
-    fn default() -> Self {
-        WorkflowKind::Generic
     }
 }
 
@@ -93,6 +88,10 @@ on:
         description: 发布标签（含 v 前缀，留空使用开发版本）
         type: string
         required: false
+      expected_sha:
+        description: 预期的完整提交 SHA（留空使用当前提交）
+        type: string
+        required: false
       request_id:
         description: 用于关联本次构建的唯一请求 ID
         type: string
@@ -106,8 +105,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sha_mismatch:
+    if: inputs.expected_sha && inputs.expected_sha != github.sha
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '::error::The selected ref no longer matches expected_sha. Refresh and retry.'
+          exit 1
+
   macos:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -141,7 +148,7 @@ jobs:
           retention-days: 7
 
   windows:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -216,14 +223,22 @@ jobs:
             (( ${#files[@]} )) || { echo "::error::Missing .$ext installer"; exit 1; }
             assets+=("${files[@]}")
           done
-          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+          if metadata=$(gh release view "$tag" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' 2>&1); then
+            IFS=$'	' read -r draft commit <<< "$metadata"
             [[ $draft == true ]] || { echo '::error::Release already published'; exit 1; }
+            if [[ ! $commit =~ ^[0-9a-fA-F]{40}$ || $commit != "$GITHUB_SHA" ]]; then
+              echo '::error::Draft source SHA is unknown or differs from this build'
+              exit 1
+            fi
             gh release upload "$tag" "${assets[@]}" --clobber
-          else
+          elif [[ $metadata == 'release not found' ]]; then
             flags=(--draft)
             if [[ $tag == *-* ]]; then flags+=(--prerelease); fi
             gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
               --title "Release $tag" --notes "自动打包草稿，请人工复核后再发布。" "${assets[@]}"
+          else
+            echo '::error::Cannot verify existing release'
+            exit 1
           fi
 "#;
 
@@ -252,6 +267,10 @@ on:
         description: 发布标签（含 v 前缀，留空使用开发版本）
         type: string
         required: false
+      expected_sha:
+        description: 预期的完整提交 SHA（留空使用当前提交）
+        type: string
+        required: false
       request_id:
         description: 用于关联本次构建的唯一请求 ID
         type: string
@@ -265,8 +284,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sha_mismatch:
+    if: inputs.expected_sha && inputs.expected_sha != github.sha
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '::error::The selected ref no longer matches expected_sha. Refresh and retry.'
+          exit 1
+
   macos:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
+    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -275,7 +302,7 @@ jobs:
         run: echo "::warning::TODO 替换为真实构建命令"
 
   windows:
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -396,9 +423,10 @@ fn generate_at(project_dir: &str) -> Result<WorkflowTemplate, &'static str> {
         Err(_) => return Err("template_failed"),
     };
 
-    if let Err(_) = file
+    if file
         .write_all(content.as_bytes())
         .and_then(|_| file.sync_all())
+        .is_err()
     {
         let _ = fs::remove_file(&target_file);
         return Err("template_failed");

@@ -8,7 +8,7 @@ function syncStage(state: CloudState, worktree?: UploadPreview): CloudStage {
   const { phase, error } = state
   if (phase === 'uploading' || phase === 'uploadPreview') return 'running'
   if (error === 'dirty' || error === 'unpushed') return 'pending'
-  if (error && ['behind', 'diverged', 'empty', 'identity', 'identity_required', 'sync_conflict', 'sync_failed', 'sync_recovery', 'commit_failed', 'fetch_failed', 'push_rejected'].includes(error)) return 'failed'
+  if (error && ['repo_changed', 'behind', 'diverged', 'empty', 'identity', 'identity_required', 'sync_conflict', 'sync_failed', 'sync_recovery', 'commit_failed', 'fetch_failed', 'push_rejected'].includes(error)) return 'failed'
   const preview = state.upload ?? worktree
   if (preview?.status === 'dirty') return 'pending'
   if (preview?.status === 'clean' || state.run || phase === 'confirming' || phase === 'pushing') return 'done'

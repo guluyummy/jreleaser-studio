@@ -93,8 +93,7 @@ fn write_project_config_sync(project_dir: &str, content: &str) -> Result<String,
     }
     let path = config_path(project_dir)?;
     let tmp_path = path.with_extension("yml.tmp");
-    std::fs::write(&tmp_path, content)
-        .map_err(|e| format!("写入配置文件失败: {e}"))?;
+    std::fs::write(&tmp_path, content).map_err(|e| format!("写入配置文件失败: {e}"))?;
     // Windows 上 rename 不能覆盖已存在目标：先删目标再重试一次。
     if std::fs::rename(&tmp_path, &path).is_err() {
         let _ = std::fs::remove_file(&path);
@@ -154,6 +153,7 @@ fn read_scan_file(project_dir: &Path, relative: &str) -> Option<String> {
 /// 从 GitHub 远端 url 提取 `(owner, repo)`。支持 https 与 ssh 两种写法：
 /// - `https://github.com/owner/repo.git`
 /// - `git@github.com:owner/repo.git`
+///
 /// 非 github.com 主机、或路径段不足两段时返回 `None`。
 fn parse_github_remote(url: &str) -> Option<(String, String)> {
     let trimmed = url.trim().trim_matches('"').trim();
@@ -172,7 +172,11 @@ fn parse_github_remote(url: &str) -> Option<(String, String)> {
     let owner = segments.next()?.to_string();
     let repo_raw = segments.next()?;
     let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw).trim();
-    if owner.is_empty() || repo.is_empty() || owner.contains(char::is_whitespace) || repo.contains(char::is_whitespace) {
+    if owner.is_empty()
+        || repo.is_empty()
+        || owner.contains(char::is_whitespace)
+        || repo.contains(char::is_whitespace)
+    {
         return None;
     }
     Some((owner, repo.to_string()))
@@ -234,11 +238,7 @@ fn parse_cargo_package(content: &str) -> (Option<String>, Option<String>) {
         let Some((key, raw_value)) = trimmed.split_once('=') else {
             continue;
         };
-        let value = raw_value
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .trim();
+        let value = raw_value.trim().trim_matches('"').trim_matches('\'').trim();
         if value.is_empty() {
             continue;
         }
@@ -305,7 +305,9 @@ fn scan_project_info_sync(project_dir: &str) -> Result<ScanProjectInfo, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cargo_package, parse_git_config_owner_repo, parse_github_remote, parse_package_json};
+    use super::{
+        parse_cargo_package, parse_git_config_owner_repo, parse_github_remote, parse_package_json,
+    };
 
     #[test]
     fn github_url_https_and_ssh() {
@@ -321,7 +323,10 @@ mod tests {
             parse_github_remote("https://github.com/owner/repo"),
             Some(("owner".into(), "repo".into()))
         );
-        assert_eq!(parse_github_remote("https://gitlab.com/owner/repo.git"), None);
+        assert_eq!(
+            parse_github_remote("https://gitlab.com/owner/repo.git"),
+            None
+        );
         assert_eq!(parse_github_remote("https://github.com/owner"), None);
     }
 

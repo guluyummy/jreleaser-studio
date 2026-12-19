@@ -27,8 +27,27 @@ mod git;
 mod identity;
 mod sync;
 
+#[derive(Debug, Default)]
+struct Revision {
+    branch: String,
+    head: Option<String>,
+}
+
+impl Revision {
+    async fn verify(&self, dir: &Path) -> UploadResult<()> {
+        let (branch, head) = tokio::join!(git::current_branch(dir), git::head_sha(dir));
+        if branch.map_err(|_| "repo_changed")? != self.branch || head? != self.head {
+            return Err("repo_changed");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct UploadOptions<'a> {
+    expected: Revision,
+    include_untracked: Option<bool>,
+    exclude_artifacts: Option<bool>,
     identity_name: Option<&'a str>,
     identity_email: Option<&'a str>,
     sync_remote: bool,
@@ -42,8 +61,6 @@ async fn execute(
     owner: &str,
     repo: &str,
     message: Option<&str>,
-    include_untracked: bool,
-    exclude_artifacts: bool,
     options: UploadOptions<'_>,
     read_secret: impl FnOnce() -> Result<Option<String>, String>,
 ) -> UploadResult<UploadCodeResult> {
@@ -66,6 +83,7 @@ async fn execute(
         return Err("invalid_project");
     }
 
+    options.expected.verify(&dir).await?;
     let token = read_secret()
         .map_err(|_| "token_missing")?
         .ok_or("token_missing")?;
@@ -75,78 +93,81 @@ async fn execute(
     let token = token.trim().to_owned();
     let remote = remote_https_url(owner, repo);
 
-    // 1) 本地体检：origin 必须对应目标仓库，分支必须未分离（并行执行，保持错误优先级）。
-    let (origin_res, branch_res) = tokio::join!(
-        crate::repo_setup::git::origin(&dir, owner, repo),
-        git::current_branch(&dir),
-    );
+    let origin_res = crate::repo_setup::git::origin(&dir, owner, repo).await;
     match origin_res.map_err(|_| "git_failed")? {
         Origin::Absent => return Err("origin_missing"),
         Origin::Mismatch => return Err("origin_mismatch"),
         Origin::Matches => (),
     }
-    upload_to(
-        &dir,
-        branch_res?,
-        remote,
-        &token,
-        &message,
-        include_untracked,
-        exclude_artifacts,
-        options,
-    )
-    .await
+    upload_to(&dir, remote, &token, &message, options).await
 }
 
 async fn upload_to(
     dir: &Path,
-    branch: String,
     remote: String,
     token: &str,
     message: &str,
-    include_untracked: bool,
-    exclude_artifacts: bool,
     options: UploadOptions<'_>,
 ) -> UploadResult<UploadCodeResult> {
     use git::SyncState;
+    let mut expected = options.expected;
+    expected.verify(dir).await?;
     // 合并、变基或备份恢复留下冲突时，不能通过 add -A 把冲突标记提交出去。
     if !git::read(dir, &["ls-files", "-u", "-z"]).await?.is_empty() {
         return Err("sync_conflict");
     }
     // 在网络预检之前处理身份，离线时也能通过表单完成本地配置。
-    identity::ensure(dir, token, options.identity_name, options.identity_email).await?;
-    let state = git::fetch_sync_state(dir, &branch, &remote, token).await?;
+    identity::ensure(
+        dir,
+        &expected,
+        token,
+        options.identity_name,
+        options.identity_email,
+    )
+    .await?;
+    let state = git::fetch_sync_state(dir, &expected.branch, &remote, token).await;
+    expected.verify(dir).await?;
+    let state = state?;
     match state {
         SyncState::InSync | SyncState::NoRemote => (),
         SyncState::Behind | SyncState::Diverged if options.sync_remote => {
-            sync::pull(dir, &branch, &remote, token).await?;
+            expected.head = Some(sync::pull(dir, &expected, &remote, token).await?);
         }
         SyncState::Behind => return Err("behind"),
         SyncState::Diverged => return Err("diverged"),
     }
-    if git::current_branch(dir).await? != branch {
-        return Err("detached");
+    expected.verify(dir).await?;
+    let committed = git::commit_all(
+        dir,
+        &expected,
+        message,
+        options.include_untracked.unwrap_or(true),
+        options.exclude_artifacts.unwrap_or(true),
+    )
+    .await
+    .map_err(|e| {
+        if e == "identity" {
+            "identity_required"
+        } else {
+            e
+        }
+    })?;
+    if committed {
+        let parents = git::read(dir, &["rev-list", "--parents", "-1", "HEAD"]).await?;
+        let mut ids = parents.split_whitespace();
+        let head = ids.next().ok_or("repo_changed")?;
+        if ids.next() != expected.head.as_deref() || ids.next().is_some() {
+            return Err("repo_changed");
+        }
+        expected.head = Some(head.to_owned());
     }
-    // 4) 自动提交改动（默认 add -A 包含未跟踪文件；被忽略文件不受影响）。
-    //    干净时不建空提交。
-    let committed = git::commit_all(dir, message, include_untracked, exclude_artifacts)
-        .await
-        .map_err(|e| {
-            if e == "identity" {
-                "identity_required"
-            } else {
-                e
-            }
-        })?;
-    let head = git::head_sha(dir).await?.ok_or("empty")?;
-    // 5) 推送：推送前复检远端（拦截提交动作之后远端又前进的情况），
-    //    远端拒绝同样只报错不留副作用，本地提交保留，用户处理后可重试。
-    git::push(dir, &branch, &remote, token, committed, Some(&head)).await?;
+    expected.verify(dir).await?;
+    git::push(dir, &expected, &remote, token).await?;
     Ok(UploadCodeResult {
         status: "ok".to_string(),
-        branch,
+        branch: expected.branch,
         committed,
-        commit: Some(head),
+        commit: expected.head,
         pushed: true,
         remote,
         excluded_files: Vec::new(),
@@ -205,6 +226,8 @@ pub async fn check_upload_code(
 }
 
 #[tauri::command]
+// Tauri 以扁平 camelCase 参数调用此命令，打包为单个参数会改变 IPC 协议。
+#[allow(clippy::too_many_arguments)]
 pub async fn upload_code(
     project_dir: String,
     owner: String,
@@ -215,7 +238,12 @@ pub async fn upload_code(
     identity_name: Option<String>,
     identity_email: Option<String>,
     sync_remote: Option<bool>,
+    expected_branch: Option<String>,
+    expected_head: Option<String>,
 ) -> Result<UploadCodeResult, String> {
+    let branch = expected_branch
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("repo_changed")?;
     // 防止重复点击或多个窗口交错操作索引与同步备份。
     static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = UPLOAD.try_lock().map_err(|_| "git_failed".to_string())?;
@@ -224,9 +252,13 @@ pub async fn upload_code(
         &owner,
         &repo,
         message.as_deref(),
-        include_untracked.unwrap_or(true),
-        exclude_artifacts.unwrap_or(true),
         UploadOptions {
+            expected: Revision {
+                branch,
+                head: expected_head,
+            },
+            include_untracked,
+            exclude_artifacts,
             identity_name: identity_name.as_deref(),
             identity_email: identity_email.as_deref(),
             sync_remote: sync_remote.unwrap_or(false),

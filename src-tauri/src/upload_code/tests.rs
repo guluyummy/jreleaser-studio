@@ -30,7 +30,10 @@ fn repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     run(path, &["init", "--template=", "-b", "main"]);
-    run(path, &["remote", "add", "origin", "git@github.com:Owner/repo.git"]);
+    run(
+        path,
+        &["remote", "add", "origin", "git@github.com:Owner/repo.git"],
+    );
     run(path, &["commit", "--allow-empty", "-m", "initial"]);
     dir
 }
@@ -38,13 +41,23 @@ fn repo() -> tempfile::TempDir {
 fn clone_as_bare(dir: &Path) -> tempfile::TempDir {
     let bare = tempfile::tempdir().unwrap();
     let url = bare.path().to_str().unwrap();
-    run(dir, &["clone", "--bare", "--template=", "--no-local", ".", url]);
+    run(
+        dir,
+        &["clone", "--bare", "--template=", "--no-local", ".", url],
+    );
     bare
 }
 
 /// file:// 远端不需要凭据：execute 的 Token 读取用固定假值代替钥匙串。
 fn fake_token() -> impl FnOnce() -> Result<Option<String>, String> {
     || Ok(Some("test-only-not-a-real-token".into()))
+}
+
+async fn revision(dir: &Path) -> Revision {
+    Revision {
+        branch: git::current_branch(dir).await.unwrap(),
+        head: git::head_sha(dir).await.unwrap(),
+    }
 }
 
 async fn upload(
@@ -55,7 +68,6 @@ async fn upload(
 ) -> UploadResult<UploadCodeResult> {
     // 把 file:// bare 仓库当作 origin 目标：execute 内部用 owner/repo 拼
     // https URL，这里改为直接走 git 层，用同一套体检/提交/推送逻辑。
-    let branch = git::current_branch(dir).await?;
     assert!(matches!(
         crate::repo_setup::git::origin(dir, "owner", "repo").await,
         Ok(crate::repo_setup::git::Origin::Matches)
@@ -64,13 +76,13 @@ async fn upload(
     let token = fake_token()().unwrap().unwrap();
     upload_to(
         dir,
-        branch,
         url,
         &token,
         message.unwrap_or(""),
-        include_untracked.unwrap_or(true),
-        true,
         UploadOptions {
+            expected: revision(dir).await,
+            include_untracked,
+            exclude_artifacts: Some(true),
             identity_name: Some("Test"),
             identity_email: Some("test@example.invalid"),
             sync_remote: false,
@@ -138,9 +150,11 @@ async fn opt_out_leaves_untracked_files_alone() {
     let result = upload(p, bare.path(), None, Some(false)).await.unwrap();
     assert!(result.committed);
     // 未跟踪文件不在提交里，也还在工作区。
-    assert!(!run(p, &["show", "--name-only", "--pretty=format:", "HEAD"])
-        .lines()
-        .any(|f| f == "new.txt"));
+    assert!(
+        !run(p, &["show", "--name-only", "--pretty=format:", "HEAD"])
+            .lines()
+            .any(|f| f == "new.txt")
+    );
     assert!(p.join("new.txt").exists());
     let _ = bare;
 }
@@ -169,7 +183,10 @@ async fn behind_and_diverged_never_discard_local_work() {
     );
     assert_eq!(run(p, &["rev-parse", "HEAD"]), before);
     assert!(p.join("local.txt").exists());
-    assert_eq!(run(bare.path(), &["rev-parse", "refs/heads/main"]), advanced);
+    assert_eq!(
+        run(bare.path(), &["rev-parse", "refs/heads/main"]),
+        advanced
+    );
 
     // 本地提交一步 → diverged，同样拦截且不丢代码。
     run(p, &["add", "local.txt"]);
@@ -180,20 +197,21 @@ async fn behind_and_diverged_never_discard_local_work() {
         Some("diverged")
     );
     assert_eq!(run(p, &["rev-parse", "HEAD"]), local_head);
-    assert_eq!(run(bare.path(), &["rev-parse", "refs/heads/main"]), advanced);
+    assert_eq!(
+        run(bare.path(), &["rev-parse", "refs/heads/main"]),
+        advanced
+    );
 
     // 明确点击同步后，原提交变基、未提交的源码继续上传，产物仍排除。
     fs::write(p.join("next.txt"), "next").unwrap();
     fs::write(p.join("build.dmg"), "installer").unwrap();
     let result = upload_to(
         p,
-        "main".into(),
         format!("file://{}", bare.path().display()),
         &fake_token()().unwrap().unwrap(),
         "after sync",
-        true,
-        true,
         UploadOptions {
+            expected: revision(p).await,
             sync_remote: true,
             ..Default::default()
         },
@@ -223,11 +241,7 @@ async fn push_rejection_keeps_local_commit() {
     // 远端保护：拒绝一切分支更新，模拟分支保护/权限拦截。
     run(
         bare.path(),
-        &[
-            "config",
-            "receive.denyCurrentBranch",
-            "refuse",
-        ],
+        &["config", "receive.denyCurrentBranch", "refuse"],
     );
     let hook = bare.path().join("hooks/pre-receive");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
@@ -238,11 +252,28 @@ async fn push_rejection_keeps_local_commit() {
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::write(p.join("local.txt"), "local").unwrap();
+    let expected = revision(p).await;
     let result = upload(p, bare.path(), None, None).await;
     // file:// 直连不走 credential helper；拒绝类错误只要求“报错且不丢代码”。
     assert!(result.is_err());
     assert!(p.join("local.txt").exists());
     assert!(run(p, &["log", "--oneline"]).contains("upload"));
+    let saved = revision(p).await;
+    assert_ne!(expected.head, saved.head);
+    let retry = upload_to(
+        p,
+        bare.path().display().to_string(),
+        "fake",
+        "retry",
+        UploadOptions {
+            expected,
+            sync_remote: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(retry.unwrap_err(), "repo_changed");
+    saved.verify(p).await.unwrap();
 }
 
 #[tokio::test]
@@ -265,7 +296,15 @@ async fn detached_head_origin_mismatch_and_identity_are_reported() {
         crate::repo_setup::git::origin(p, "owner", "repo").await,
         Ok(crate::repo_setup::git::Origin::Mismatch)
     ));
-    run(p, &["remote", "set-url", "origin", "git@github.com:Owner/repo.git"]);
+    run(
+        p,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:Owner/repo.git",
+        ],
+    );
     // 没有用户身份时提交返回 identity，而不是 git_failed。
     let out = StdCommand::new("git")
         .current_dir(p)
@@ -279,7 +318,7 @@ async fn detached_head_origin_mismatch_and_identity_are_reported() {
     let _ = out;
     fs::write(p.join("a.txt"), "a").unwrap();
     // 全局可能有身份：只断言“成功提交 或 identity”，绝不接受静默丢改动。
-    match git::commit_all(p, "msg", true, true).await {
+    match git::commit_all(p, &revision(p).await, "msg", true, true).await {
         Ok(true) => assert!(p.join("a.txt").exists()),
         Err("identity") => assert!(p.join("a.txt").exists()),
         other => panic!("unexpected: {other:?}"),
@@ -311,8 +350,8 @@ async fn filtered_upload_preserves_staging_and_pushes_only_source() {
         "repo".into(),
         None,
     )
-        .await
-        .unwrap();
+    .await
+    .unwrap();
     let mut files = preview.excluded_files;
     files.sort();
     assert_eq!(
@@ -340,9 +379,11 @@ async fn filtered_upload_preserves_staging_and_pushes_only_source() {
         run(p, &["diff", "--cached", "--name-only"]),
         "local.dmg\ntracked.msi"
     );
-    assert!(!git::commit_all(p, "nothing left", true, true)
-        .await
-        .unwrap());
+    assert!(
+        !git::commit_all(p, &revision(p).await, "nothing left", true, true)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -359,13 +400,23 @@ async fn cached_removal_survives_and_opt_out_respects_gitignore() {
         git::upload_preview(p, true).await.unwrap().ignored,
         ["old build.dmg"]
     );
-    assert!(git::commit_all(p, "cleanup", true, true).await.unwrap());
+    assert!(
+        git::commit_all(p, &revision(p).await, "cleanup", true, true)
+            .await
+            .unwrap()
+    );
     assert_eq!(run(p, &["ls-files"]), ".gitignore");
     assert!(p.join("old build.dmg").is_file());
-    assert!(!git::commit_all(p, "tracked only", false, false)
-        .await
-        .unwrap());
-    assert!(git::commit_all(p, "opt out", true, false).await.unwrap());
+    assert!(
+        !git::commit_all(p, &revision(p).await, "tracked only", false, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        git::commit_all(p, &revision(p).await, "opt out", true, false)
+            .await
+            .unwrap()
+    );
     assert_eq!(run(p, &["ls-files"]), ".gitignore\nnew.zip");
 }
 
@@ -375,11 +426,222 @@ async fn first_upload_skips_artifacts_without_creating_an_empty_commit() {
     let p = dir.path();
     run(p, &["init", "--template=", "-b", "main"]);
     fs::write(p.join("only.zip"), "archive").unwrap();
-    assert!(!git::commit_all(p, "empty", true, true).await.unwrap());
+    assert!(!git::commit_all(p, &revision(p).await, "empty", true, true)
+        .await
+        .unwrap());
     assert_eq!(git::head_sha(p).await.unwrap(), None);
     fs::write(p.join("code"), "source").unwrap();
-    assert!(git::commit_all(p, "first", true, true).await.unwrap());
+    assert!(git::commit_all(p, &revision(p).await, "first", true, true)
+        .await
+        .unwrap());
     assert_eq!(run(p, &["ls-files"]), "code");
+}
+
+#[tokio::test]
+async fn unborn_confirmation_allows_only_the_first_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    run(p, &["init", "--template=", "-b", "main"]);
+    let bare = clone_as_bare(p);
+    fs::write(p.join("source"), "first").unwrap();
+    let attempt = || UploadOptions {
+        expected: Revision {
+            branch: "main".into(),
+            head: None,
+        },
+        identity_name: Some("Test"),
+        identity_email: Some("test@example.invalid"),
+        ..Default::default()
+    };
+    let remote = bare.path().display().to_string();
+    let result = upload_to(p, remote.clone(), "fake", "first", attempt())
+        .await
+        .unwrap();
+    assert!(result.committed && result.pushed);
+    assert_eq!(
+        run(bare.path(), &["rev-parse", "refs/heads/main"]),
+        result.commit.unwrap()
+    );
+    assert_eq!(
+        upload_to(p, remote, "fake", "retry", attempt())
+            .await
+            .unwrap_err(),
+        "repo_changed"
+    );
+}
+
+#[tokio::test]
+async fn stale_confirmations_leave_identity_index_and_remote_untouched() {
+    for scenario in ["branch", "commit", "retry", "detached", "first"] {
+        let dir = repo();
+        let p = dir.path();
+        let bare = clone_as_bare(p);
+        let remote_before = run(bare.path(), &["show-ref"]);
+        if scenario == "first" {
+            run(p, &["checkout", "--orphan", "empty"]);
+        }
+        let expected = revision(p).await;
+        match scenario {
+            "branch" | "retry" => {
+                run(p, &["checkout", "-b", "other"]);
+            }
+            "detached" => {
+                run(p, &["checkout", "--detach"]);
+            }
+            _ => {
+                run(p, &["commit", "--allow-empty", "-m", "advanced"]);
+            }
+        }
+        run(p, &["config", "user.name", ""]);
+        run(p, &["config", "user.email", ""]);
+        fs::write(p.join("code"), "staged").unwrap();
+        run(p, &["add", "code"]);
+        fs::write(p.join("code"), "working").unwrap();
+        let before = fs::read(p.join(".git/index")).unwrap();
+        let head = run(p, &["rev-parse", "HEAD"]);
+        let result = upload_to(
+            p,
+            bare.path().display().to_string(),
+            "fake",
+            "upload",
+            UploadOptions {
+                expected,
+                identity_name: Some("Test"),
+                identity_email: Some("test@example.invalid"),
+                sync_remote: scenario == "retry",
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "repo_changed", "{scenario}");
+        assert_eq!(fs::read(p.join(".git/index")).unwrap(), before);
+        assert_eq!(run(p, &["config", "--local", "user.name"]), "");
+        assert_eq!(run(p, &["config", "--local", "user.email"]), "");
+        assert_eq!(run(p, &["rev-parse", "HEAD"]), head);
+        assert_eq!(run(bare.path(), &["show-ref"]), remote_before);
+    }
+}
+
+#[tokio::test]
+async fn missing_branch_and_unborn_mismatches_fail_before_reading_secret() {
+    let dir = repo();
+    let p = dir.path();
+    let old = revision(p).await;
+    for branch in [None, Some(" ".into())] {
+        assert_eq!(
+            upload_code(
+                p.display().to_string(),
+                "Owner".into(),
+                "repo".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                branch,
+                old.head.clone()
+            )
+            .await
+            .unwrap_err(),
+            "repo_changed"
+        );
+    }
+    run(p, &["checkout", "--orphan", "empty"]);
+    let expected = Revision {
+        branch: "empty".into(),
+        head: old.head,
+    };
+    assert_eq!(
+        execute(
+            p.to_str().unwrap(),
+            "Owner",
+            "repo",
+            None,
+            UploadOptions {
+                expected,
+                ..Default::default()
+            },
+            || panic!("stale request read secret")
+        )
+        .await
+        .unwrap_err(),
+        "repo_changed"
+    );
+}
+
+#[tokio::test]
+async fn reverted_source_is_unstaged_without_touching_filtered_files() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("source"), "original").unwrap();
+    run(p, &["add", "."]);
+    run(p, &["commit", "-m", "base"]);
+    let bare = clone_as_bare(p);
+    for path in ["source", "removed", "protected.zip"] {
+        fs::write(p.join(path), "staged").unwrap();
+    }
+    run(p, &["add", "."]);
+    fs::write(p.join("source"), "original").unwrap();
+    fs::remove_file(p.join("removed")).unwrap();
+    fs::remove_file(p.join("protected.zip")).unwrap();
+    assert!(!upload(p, bare.path(), None, None).await.unwrap().committed);
+    assert_eq!(
+        run(p, &["diff", "--cached", "--name-only"]),
+        "protected.zip"
+    );
+}
+
+#[tokio::test]
+async fn deleted_worktree_artifacts_preserve_index_and_explicit_deletions() {
+    let dir = repo();
+    let p = dir.path();
+    for name in ["setup.msi", "removed.zip", "untrack.exe", "gone.dmg"] {
+        fs::write(p.join(name), "original").unwrap();
+    }
+    run(p, &["add", "."]);
+    run(p, &["commit", "-m", "installers"]);
+    let bare = clone_as_bare(p);
+    for name in ["setup.msi", "added.zip"] {
+        fs::write(p.join(name), "staged").unwrap();
+        run(p, &["add", name]);
+        fs::remove_file(p.join(name)).unwrap();
+    }
+    fs::File::create(p.join("large.bin"))
+        .unwrap()
+        .set_len(50 * 1024 * 1024)
+        .unwrap();
+    run(p, &["add", "large.bin"]);
+    fs::remove_file(p.join("large.bin")).unwrap();
+    fs::remove_file(p.join("gone.dmg")).unwrap();
+    run(p, &["rm", "removed.zip"]);
+    run(p, &["rm", "--cached", "untrack.exe"]);
+    fs::write(p.join("source"), "source").unwrap();
+    let before = run(
+        p,
+        &["ls-files", "--stage", "setup.msi", "added.zip", "large.bin"],
+    );
+    let mut excluded = git::upload_preview(p, false).await.unwrap().excluded;
+    excluded.sort();
+    assert_eq!(
+        excluded,
+        ["added.zip", "large.bin", "setup.msi", "untrack.exe"]
+    );
+    assert!(upload(p, bare.path(), None, None).await.unwrap().committed);
+    assert_eq!(
+        run(
+            p,
+            &["ls-files", "--stage", "setup.msi", "added.zip", "large.bin"]
+        ),
+        before
+    );
+    assert_eq!(run(p, &["show", ":setup.msi"]), "staged");
+    assert_eq!(run(bare.path(), &["show", "HEAD:setup.msi"]), "original");
+    assert_eq!(
+        run(bare.path(), &["ls-tree", "--name-only", "HEAD"]),
+        "setup.msi\nsource"
+    );
+    assert!(p.join("untrack.exe").exists());
 }
 
 #[test]
@@ -395,8 +657,6 @@ fn execute_rejects_bad_input() {
             "bad owner",
             "repo",
             None,
-            true,
-            true,
             UploadOptions::default(),
             fake_token()
         ))
@@ -409,8 +669,6 @@ fn execute_rejects_bad_input() {
             "owner",
             "repo",
             Some(&"x".repeat(201)),
-            true,
-            true,
             UploadOptions::default(),
             fake_token()
         ))
@@ -424,8 +682,6 @@ fn execute_rejects_bad_input() {
             "owner",
             "repo",
             None,
-            true,
-            true,
             UploadOptions::default(),
             fake_token()
         ))

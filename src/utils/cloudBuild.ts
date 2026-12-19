@@ -45,6 +45,7 @@ export type CloudState = {
   run?: Run
   result?: BuildStatus
   polling?: boolean
+  waitingTimedOut?: boolean
   refreshing?: boolean
   error?: string
   repo?: CheckResult | null
@@ -82,6 +83,9 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   let state: CloudState = { publicRepo: false }
   const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
   let retryOptions: { identityName?: string; identityEmail?: string; syncRemote?: boolean } = {}
+  let confirmedUpload: Pick<UploadPreview, 'branch' | 'commit'> | undefined
+  // One immediate lookup and twelve 10-second intervals. Stop counting once Actions finds the run.
+  let remainingLookups: number | undefined
   let disposed = false
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -178,16 +182,25 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
     return ++generation
   }
 
-  function openUploadPreview(id: number, preview: UploadPreview) {
-    if (disposed || generation !== id || (state.phase && state.phase !== 'uploadPreview')) return false
-    update({ phase: 'uploadConfirm', upload: preview, message: '', includeUntracked: true, excludeArtifacts: true })
-    return true
+  async function loadUploadPreview(id: number) {
+    try {
+      const upload = await invoke<UploadPreview>('check_upload_code', repoArgs)
+      if (generation !== id) return
+      if (typeof upload?.branch !== 'string' || !upload.branch || (upload.commit !== null && typeof upload.commit !== 'string')) {
+        update({ phase: undefined, error: 'repo_changed' })
+        return
+      }
+      update({ phase: 'uploadConfirm', upload })
+    } catch (reason) {
+      if (generation === id) update({ phase: undefined, error: cloudError(reason) })
+    }
   }
 
   async function checkUpload() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
     retryOptions = {}
+    confirmedUpload = undefined
     const uploadSetup = repoSetupAction(state.repo)
     update({ phase: uploadSetup ? 'uploadConfirm' : 'uploadPreview', uploadSetup, uploadRetry: undefined,
       error: undefined, notice: undefined, upload: undefined, message: '', includeUntracked: true, excludeArtifacts: true })
@@ -196,12 +209,7 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
       update({ phase: undefined, error: 'origin_mismatch' })
       return
     }
-    try {
-      const upload = await invoke<UploadPreview>('check_upload_code', { projectDir: project.projectDir, owner: project.owner, repo: project.repo })
-      if (generation === id && !openUploadPreview(id, upload)) update({ phase: undefined })
-    } catch (reason) {
-      if (generation === id) update({ phase: undefined, error: cloudError(reason) })
-    }
+    await loadUploadPreview(id)
   }
 
   function setUploadOptions(message: string, includeUntracked: boolean, excludeArtifacts = state.excludeArtifacts ?? true) {
@@ -228,15 +236,11 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
         update({ phase: undefined, error: state.repoError ?? 'repo_changed' })
         return
       }
-      update({ phase: 'uploadPreview' })
-      try {
-        await invoke<UploadPreview>('check_upload_code', repoArgs)
-      } catch (reason) {
-        if (generation === id) update({ phase: undefined, error: cloudError(reason) })
-        return
-      }
-      if (generation !== id || disposed) return
+      update({ phase: 'uploadPreview', notice })
+      return loadUploadPreview(id)
     }
+    if (!state.upload) return
+    confirmedUpload = { branch: state.upload.branch, commit: state.upload.commit }
     await pushUpload(id)
   }
 
@@ -254,16 +258,20 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   }
 
   async function pushUpload(id: number) {
+    if (!confirmedUpload) return
     update({ phase: 'uploading', upload: undefined, error: undefined, notice: undefined })
     try {
       await invoke<UploadResult>('upload_code', {
         ...repoArgs,
+        expectedBranch: confirmedUpload.branch,
+        expectedHead: confirmedUpload.commit,
         message: state.message?.trim() ? state.message : undefined,
         includeUntracked: state.includeUntracked ?? true,
         excludeArtifacts: state.excludeArtifacts ?? true,
         ...retryOptions,
       })
       if (generation !== id) return
+      confirmedUpload = undefined
       retryOptions = {}
       update({ phase: undefined, message: undefined, includeUntracked: undefined, excludeArtifacts: undefined })
     } catch (reason) {
@@ -271,6 +279,10 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
       const error = cloudError(reason)
       const uploadRetry = ['identity_required', 'identity'].includes(error) ? 'identity'
         : ['behind', 'diverged'].includes(error) ? 'sync' : undefined
+      if (!uploadRetry) {
+        confirmedUpload = undefined
+        retryOptions = {}
+      }
       update({ phase: undefined, error, uploadRetry })
     }
   }
@@ -278,7 +290,7 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   async function check() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
-    update({ phase: 'checking', error: undefined, notice: undefined, run: undefined, result: undefined })
+    update({ phase: 'checking', error: undefined, notice: undefined, run: undefined, result: undefined, waitingTimedOut: false })
     try {
       const preview = await invoke<Target>('check_cloud_build_ready', { ...project })
       if (generation === id) update({ phase: 'confirming', preview: { ...preview, ...selection } })
@@ -298,12 +310,17 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   async function confirm() {
     if (disposed || state.phase !== 'confirming' || !state.preview) return
     const id = invalidate()
-    const expectedHead = state.preview.headSha
+    const { headSha: expectedHead, branch } = state.preview
+    if (project.target && !branch) {
+      update({ phase: undefined, preview: undefined, error: 'branch_missing' })
+      return
+    }
     update({ phase: 'pushing', preview: undefined, notice: undefined })
     try {
-      const target = await invoke<Target>('trigger_cloud_build', { ...project, expectedHead })
+      const target = await invoke<Target>('trigger_cloud_build', { ...project, expectedHead, ...(project.target ? { expectedBranch: branch } : {}) })
       if (generation !== id) return
       const run = { ...target, ...selection, owner: project.owner, repo: project.repo }
+      remainingLookups = 13
       update({ phase: undefined, run, result: undefined, polling: true })
       void refresh()
     } catch (reason) {
@@ -318,11 +335,14 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
     try {
       const result = await invoke<BuildStatus>('get_cloud_build_status', { ...state.run })
       if (generation !== id) return
-      const polling = state.polling && result.status !== 'completed'
-      update({ result, refreshing: false, polling })
+      if (result.status !== 'waiting' || result.jobs.length) remainingLookups = undefined
+      else if (remainingLookups && state.polling) remainingLookups--
+      const waitingTimedOut = remainingLookups === 0
+      const polling = state.polling && !waitingTimedOut && result.status !== 'completed'
+      update({ result, refreshing: false, polling, waitingTimedOut })
       if (polling) timer = setTimeout(refresh, 10_000)
     } catch (reason) {
-      if (generation === id) update({ refreshing: false, polling: false, error: cloudError(reason) })
+      if (generation === id) update({ refreshing: false, polling: false, waitingTimedOut: false, error: cloudError(reason) })
     }
   }
 
