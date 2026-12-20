@@ -1,6 +1,6 @@
 [package]
 name = "jreleaser-desktop"
-version = "0.7.0"
+version = "0.7.1"
 description = "JReleaser desktop shell"
 edition = "2021"
 
