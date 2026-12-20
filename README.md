@@ -248,11 +248,19 @@ React 界面 · 项目配置 / 版本历史 / 密钥管理 / 发布流水线
 
 ```text
 src/
-  App.tsx                       页面导航、项目切换器、云端与本地发布入口
+  App.tsx                       页面导航与项目会话挂载
+  context/ProjectContext.ts     共享项目状态与操作接口
+  hooks/useProjectSession.ts    项目切换、配置读写、草稿与产物状态
+  pages/project/                配置表单、YAML 编辑和产物拖放
+  pages/pipeline/               发布入口、本地仓库检查、引擎执行与日志
+  pages/KeysPage.tsx            凭据管理
   i18n/                         中英文词典与语言设置
-  components/CloudBuild.tsx     上传确认、平台选择、构建状态和草稿链接
+  components/ProjectSwitcher.tsx 最近项目菜单与目录选择
+  components/CloudBuild.tsx     平台选择、构建状态和草稿链接
+  components/cloud/             云端预检、上传和打包确认
   components/PipelineTrack.tsx  云端与本地共用的五节点流水线
-  components/GitHistory.tsx     提交详情、文件摘要与回退确认
+  components/GitHistory.tsx     历史加载、刷新与回退执行
+  components/history/           提交行、文件详情与回退确认
   components/SettingsModal.tsx  设置弹窗
   utils/cloudBuild.ts           云端操作、运行状态轮询与项目隔离
   utils/cloudStages.ts          Actions 任务与流水线节点映射

@@ -630,6 +630,32 @@ for (const platform of ['windows', 'macos']) {
   })
 }
 
+test('setTarget switches platform without re-fetching repo status and ignores changes while busy', async t => {
+  const previewWin = { ...target, branch: 'main' }
+  const s = setup(t, [repoReady, 'tag_exists', previewWin, target])
+  await s.refreshRepo()
+  await s.check()
+  assert.equal(s.latest().error, 'tag_exists')
+  s.setTarget('windows')
+  assert.equal(s.latest().repo, repoReady)
+  assert.equal(s.latest().error, undefined)
+  await s.check()
+  assert.equal(s.latest().preview.target, 'windows')
+  // Confirming locks the session; setTarget must be ignored until cancelled.
+  s.setTarget('macos')
+  assert.equal(s.latest().preview.target, 'windows')
+  s.cancel()
+  s.setTarget('all')
+  await s.check()
+  assert.equal(s.latest().preview.target, undefined)
+  assert.deepEqual(s.calls, [
+    ['check_github_repo_ready', repoArgs],
+    ['check_cloud_build_ready', project],
+    ['check_cloud_build_ready', { ...project, target: 'windows' }],
+    ['check_cloud_build_ready', project],
+  ])
+})
+
 test('platform options and actions have distinct bilingual labels', () => {
   assert.equal(zh.cloudBuild.start, '云端双端打包')
   assert.equal(zh.cloudBuild.both, '双端打包（macOS + Windows）')

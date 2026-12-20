@@ -11,6 +11,22 @@ pub(super) fn target(value: Option<&str>) -> BuildResult<Option<&'static str>> {
     }
 }
 
+/// 去除单引号字面量之外的 ASCII 空白，允许自定义工作流调整运算符空格与括号排版，
+/// 同时严格保留原始布尔逻辑契约。
+fn normalize_expr(expr: &str) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let mut in_single = false;
+    for ch in expr.chars() {
+        if ch == '\'' {
+            in_single = !in_single;
+            out.push(ch);
+        } else if in_single || !ch.is_ascii_whitespace() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 // Recognize the generated block-style workflow contract. Fail closed on older
 // workflows, including ones with dispatch inputs but an unconditional matrix.
 pub(super) fn validate(source: &str) -> BuildResult<()> {
@@ -48,7 +64,10 @@ pub(super) fn validate(source: &str) -> BuildResult<()> {
             ([(_, "jobs"), (_, job)], "if") => {
                 for (index, platform) in ["windows", "macos"].iter().enumerate() {
                     if job == platform {
-                        platforms[index] = value == format!("(github.event_name == 'push' || inputs.target == 'all' || inputs.target == '{platform}') && (!inputs.expected_sha || inputs.expected_sha == github.sha)");
+                        let expected = format!(
+                            "(github.event_name=='push'||inputs.target=='all'||inputs.target=='{platform}')&&(!inputs.expected_sha||inputs.expected_sha==github.sha)"
+                        );
+                        platforms[index] = normalize_expr(value) == expected;
                     }
                 }
             }

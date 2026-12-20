@@ -630,3 +630,30 @@ fn template_symlink_escape_is_rejected() {
     assert_eq!(fs::read_to_string(&sentinel).unwrap(), "SENTINEL");
     assert_eq!(fs::read_link(&target).unwrap(), sentinel);
 }
+
+#[test]
+fn dispatch_validate_tolerates_whitespace_reformatting_but_rejects_logic_changes() {
+    let source = include_str!("../../../.github/workflows/release.yml");
+    let reformatted = source
+        .replace(
+            "(github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos') && (!inputs.expected_sha || inputs.expected_sha == github.sha)",
+            "( github.event_name=='push' || inputs.target ==  'all' || inputs.target=='macos' ) && ( !inputs.expected_sha || inputs.expected_sha==github.sha )",
+        )
+        .replace(
+            "(github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows') && (!inputs.expected_sha || inputs.expected_sha == github.sha)",
+            "(github.event_name=='push'||inputs.target=='all'||inputs.target=='windows')&&(!inputs.expected_sha||inputs.expected_sha==github.sha)",
+        );
+    assert_eq!(dispatch::validate(&reformatted), Ok(()));
+
+    let weakened = source.replace(
+        "&& (!inputs.expected_sha || inputs.expected_sha == github.sha)",
+        "",
+    );
+    assert_eq!(dispatch::validate(&weakened), Err("dispatch_unsupported"));
+
+    let wrong_quote = source.replace("'macos'", "'mac os'");
+    assert_eq!(
+        dispatch::validate(&wrong_quote),
+        Err("dispatch_unsupported")
+    );
+}

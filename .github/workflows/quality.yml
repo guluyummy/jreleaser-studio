@@ -44,3 +44,26 @@ jobs:
           cargo check --locked
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Check Windows Rust build and tests
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          # Ensure #[cfg(windows)] branches compile cleanly and pass tests on every PR/push.
+          New-Item -ItemType Directory -Force -Path resources/jreleaser | Out-Null
+          cargo check --locked
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings

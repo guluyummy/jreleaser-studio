@@ -79,7 +79,7 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   publish: (state: CloudState) => void, setBusy: (busy: boolean) => void) {
   const project = { ...input, owner: cleanRepoPart(input.owner), repo: cleanRepoPart(input.repo) }
   if (project.target === 'all') delete project.target
-  const selection = project.target ? { target: project.target } : {}
+  let selection: { target?: CloudTarget } = project.target ? { target: project.target } : {}
   let state: CloudState = { publicRepo: false }
   const repoArgs = { projectDir: project.projectDir, owner: project.owner, repo: project.repo }
   let retryOptions: { identityName?: string; identityEmail?: string; syncRemote?: boolean } = {}
@@ -352,6 +352,18 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
     update({ polling: false, refreshing: false })
   }
 
+  function setTarget(next: CloudTarget) {
+    if (disposed || state.phase || state.polling || state.refreshing) return
+    const normalized = next === 'all' ? undefined : next
+    if (project.target === normalized) return
+    invalidate()
+    if (normalized) project.target = normalized
+    else delete project.target
+    selection = normalized ? { target: normalized } : {}
+    remainingLookups = undefined
+    update({ run: undefined, result: undefined, waitingTimedOut: false, error: undefined, notice: undefined })
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -360,5 +372,5 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   }
 
   return { check, cancel, confirm, refresh, stop, dispose, checkUpload, setUploadOptions, confirmUpload, retryUpload,
-    refreshRepo, createBlankRepo, generateWorkflow, setPublicRepo }
+    refreshRepo, createBlankRepo, generateWorkflow, setPublicRepo, setTarget }
 }
