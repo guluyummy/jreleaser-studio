@@ -18,7 +18,7 @@
 .gh-bar strong, .gh-title > span:first-child, .gh-meta span, .gh-refs span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .gh-title { font-weight: 500; }
 .gh-title > span:first-child { flex: 1; }
-.gh-title b, .gh-refs span { font-size: 11px; padding: 1px 6px; border-radius: 10px; }
+.gh-title b, .gh-refs span { font-size: var(--tone-text-xs); padding: 1px 6px; border-radius: 10px; }
 .gh-title b { background: var(--success-bg); color: var(--success); }
 .gh-refs { max-width: 45%; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .gh-refs span { flex: none; max-width: 100%; background: var(--hover-strong); }

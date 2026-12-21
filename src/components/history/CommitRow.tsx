@@ -35,7 +35,7 @@ export const CommitRow = memo(function CommitRow({
   const fullDate = useMemo(() => new Date(commit.date * 1000).toLocaleString(locale), [commit.date, locale])
   const relDate = useMemo(() => relativeTime(commit.date, format), [commit.date, format])
   return <div className="gh-row" data-head={head} data-selected={expanded}>
-    <button className="gh-node" disabled={busy} aria-expanded={expanded} onClick={() => onToggle(commit)}>
+    <button className="gh-node tone-focus" disabled={busy} aria-expanded={expanded} onClick={() => onToggle(commit)}>
       <svg width={width} height={68} viewBox={`0 0 ${width} 68`} aria-hidden="true">
         {paths.map((path, i) => <path key={i} d={path} stroke="var(--text-3)" strokeWidth={1.5} fill="none" />)}
         <circle cx={x} cy={34} r={head ? 6 : 4} fill={head ? 'var(--success)' : 'var(--text)'} stroke="var(--panel)" strokeWidth={2} />
@@ -53,7 +53,7 @@ export const CommitRow = memo(function CommitRow({
         </span>
       </span>
     </button>
-    <button className="btn btn-ghost" disabled={!canRollback} onClick={() => onRollback(commit)}>{rollbackLabel}</button>
+    <button className="btn btn-ghost tone-focus" disabled={!canRollback} onClick={() => onRollback(commit)}>{rollbackLabel}</button>
   </div>
 })
 
@@ -86,7 +86,7 @@ export function CommitFiles({ projectDir, commit, cache, close }: FileProps) {
   }, [projectDir, commit.hash, cache])
   return <section className="gh-files" aria-live="polite">
     <div className="gh-bar"><strong>{h.files} · {commit.hash.slice(0, 8)} {files && `(${files.length})`}</strong>
-      <button className="btn btn-ghost" onClick={close} aria-label={h.close}><X size={15} /></button>
+      <button className="btn btn-ghost tone-focus" onClick={close} aria-label={h.close}><X size={15} /></button>
     </div>
     <p>{commit.message}</p>
     {error ? <ErrorNotice error={error} /> : !files ? h.loading : !files.length ? h.noFiles :

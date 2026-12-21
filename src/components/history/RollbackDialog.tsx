@@ -60,9 +60,9 @@ export function RollbackDialog({ projectDir, busy, target, source, close, run }:
       <p>{h.local}</p>
     </>}
     <div className="gh-actions">
-      <button className="btn btn-ghost" disabled={busy} onClick={close}>{h.cancel}</button>
-      {second && <button className="btn btn-ghost" disabled={busy} onClick={() => { setSecond(false); setConfirmed(false) }}>{h.back}</button>}
-      {!error && (hard && !second ? <button className="btn btn-danger" disabled={blocked} onClick={() => setSecond(true)}>{h.next}</button> :
+      <button className="btn btn-ghost tone-focus" disabled={busy} onClick={close}>{h.cancel}</button>
+      {second && <button className="btn btn-ghost tone-focus" disabled={busy} onClick={() => { setSecond(false); setConfirmed(false) }}>{h.back}</button>}
+      {!error && (hard && !second ? <button className="btn btn-danger tone-focus" disabled={blocked} onClick={() => setSecond(true)}>{h.next}</button> :
         <button key={second ? 'hard' : 'safe'} className={`btn ${hard ? 'btn-danger' : 'btn-primary'}`} disabled={blocked}
           onClick={() => run(hard ? 'hard' : 'safe', backup)}>{busy ? h.working : second ? h.confirm : h.rollback}</button>)}
     </div>

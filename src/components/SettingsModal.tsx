@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { memo, useEffect } from 'react'
 import { X } from 'lucide-react'
 import { useI18n, type LocalePreference } from '../i18n'
 import type { AppearancePreference } from '../hooks/useSystemTheme'
@@ -8,7 +8,7 @@ import type { AppearancePreference } from '../hooks/useSystemTheme'
  * 控件：语言 select（三态）、外观 select（三态）；
  * 切换即时生效并写入应用配置文件，无需重启。
  */
-export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export const SettingsModal = memo(function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t, localePreference, setLocalePreference, appearancePreference, setAppearancePreference } = useI18n()
 
   useEffect(() => {
@@ -32,7 +32,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       <div className="settings-modal" role="dialog" aria-modal="true" aria-label={t.settings.title}>
         <div className="settings-head">
           <h2 className="settings-title">{t.settings.title}</h2>
-          <button type="button" className="settings-close" aria-label={t.settings.close} onClick={onClose}>
+          <button type="button" className="settings-close tone-focus" aria-label={t.settings.close} onClick={onClose}>
             <X size={15} strokeWidth={1.8} />
           </button>
         </div>
@@ -45,7 +45,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             <span className="settings-desc">{t.settings.languageDescription}</span>
           </div>
           <select
-            className="settings-select"
+            className="settings-select tone-focus"
             aria-labelledby="settings-language-label"
             value={localePreference}
             onChange={(e) => setLocalePreference(e.target.value as LocalePreference)}
@@ -64,7 +64,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             <span className="settings-desc">{t.settings.appearanceDescription}</span>
           </div>
           <select
-            className="settings-select"
+            className="settings-select tone-focus"
             aria-labelledby="settings-appearance-label"
             value={appearancePreference}
             onChange={(e) => setAppearancePreference(e.target.value as AppearancePreference)}
@@ -79,4 +79,4 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       </div>
     </div>
   )
-}
+})

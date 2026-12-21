@@ -82,16 +82,16 @@ function History({ projectDir, busy, setBusy, onRolledBack }: Props) {
     <div className="gh-bar">
       {data && <><GitBranch size={15} /><strong title={data.branch ?? h.detached}>{data.branch ?? h.detached}</strong>
         <span className={data.dirty ? 'gh-risk' : 'gh-ok'}>{data.dirty ? h.dirty : h.clean}</span></>}
-      <button className="btn btn-ghost" disabled={busy || (!data && !error)} onClick={refresh}><RefreshCw size={14} />{h.refresh}</button>
+      <button className="btn btn-ghost tone-focus" disabled={busy || (!data && !error)} onClick={refresh}><RefreshCw size={14} />{h.refresh}</button>
     </div>
     {outcome && <div role="status" className="gh-result">
       {'head' in outcome ? <p className="gh-ok">{h.done} <code>{outcome.head.slice(0, 8)}</code></p> : <ErrorNotice error={outcome} />}
       {outcome.stash && <p>{h.saved} <code>{outcome.stash}</code></p>}
-      <button className="btn btn-ghost" disabled={busy} aria-label={h.close} onClick={() => setOutcome(undefined)}><X size={14} /></button>
+      <button className="btn btn-ghost tone-focus" disabled={busy} aria-label={h.close} onClick={() => setOutcome(undefined)}><X size={14} /></button>
     </div>}
     {error ? <ErrorNotice error={error} /> : !data ? <p role="status">{h.loading}</p> : !data.commits.length ? <p>{h.errors.empty}</p> : <>
       {!data.branch && <p>{h.errors.detached}</p>}
-      <div className="gh-list">
+      <div className="gh-list tone-scrollbar">
         {data.commits.map((commit, index) => {
           const { x, paths } = layout.rows[index]
           const head = commit.hash === data.head

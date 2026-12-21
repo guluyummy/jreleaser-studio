@@ -138,7 +138,7 @@ export function KeysPage() {
           <input
             id="github-token"
             type="password"
-            className="token-input"
+            className="token-input tone-focus"
             placeholder={t.keys.tokenPlaceholder}
             value={token}
             autoComplete="off"
@@ -146,13 +146,13 @@ export function KeysPage() {
           />
         </div>
         <div className="form-actions">
-          <button type="submit" className="btn btn-primary" disabled={busy || verifying || loading}>
+          <button type="submit" className="btn btn-primary tone-focus" disabled={busy || verifying || loading}>
             {busy ? t.keys.saving : t.keys.save}
           </button>
-          <button type="button" className="btn btn-ghost" disabled={busy || verifying || loading} onClick={() => void onTestConnection()}>
+          <button type="button" className="btn btn-ghost tone-focus" disabled={busy || verifying || loading} onClick={() => void onTestConnection()}>
             <Activity size={14} strokeWidth={1.7} /> {verifying ? t.keys.testing : t.keys.testConnection}
           </button>
-          <button type="button" className="btn btn-ghost" disabled={busy || verifying || loading || !savedMasked} onClick={() => void onDelete()}>
+          <button type="button" className="btn btn-ghost tone-focus" disabled={busy || verifying || loading || !savedMasked} onClick={() => void onDelete()}>
             <Trash2 size={14} strokeWidth={1.7} /> {t.keys.delete}
           </button>
         </div>

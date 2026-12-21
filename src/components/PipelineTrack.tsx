@@ -17,7 +17,7 @@ export function PipelineTrack({ nodes }: { nodes: Node[] }) {
           <Icon size={15} strokeWidth={1.8} className={state === 'running' ? 'spin' : undefined} />
         </span>
         <span className="pipe-label">{label}</span>
-        <span className="pipe-sub">{id}</span>
+        <span className="pipe-sub tone-mono tone-tabular">{id}</span>
         <span className={`pipe-state pipe-state-${state}`}>{caption ?? labels[state]}</span>
         {i < nodes.length - 1 && <span className="pipe-arrow" aria-hidden="true">→</span>}
       </div>

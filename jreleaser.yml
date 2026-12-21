@@ -1,6 +1,6 @@
 project:
   name: jreleaser-studio
-  version: 0.8.0
+  version: 0.9.0
   description: A cross-platform desktop GUI client for JReleaser
   copyright: Copyright 2026 jreleaser-studio
   authors:

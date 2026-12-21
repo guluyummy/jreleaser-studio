@@ -1,0 +1,54 @@
+.app-shell .sidebar {
+  --text: var(--tone-ink);
+  --text-2: var(--tone-ink-muted);
+  --text-3: var(--tone-ink-faint);
+  --border-2: var(--tone-border);
+  --border-strong: var(--tone-border);
+  --hover: var(--tone-bg-hover);
+  --panel: var(--tone-bg-popover);
+  background: var(--tone-bg-sidebar);
+  border-color: var(--tone-border);
+}
+.sidebar .brand-wrap { margin-bottom: 24px; }
+.sidebar .brand-switcher, .sidebar .nav-item {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  justify-items: start;
+  text-align: left;
+  gap: 10px;
+  padding: 0 10px;
+  margin: 0;
+  min-height: 40px;
+  border: 0;
+  box-shadow: none;
+  border-radius: var(--tone-radius-md);
+  color: var(--tone-ink-muted);
+  font-size: 14px;
+}
+.sidebar .brand-switcher { grid-template-columns: 24px minmax(0, 1fr) 14px; padding-block: 8px; }
+.sidebar .brand-icon {
+  width: 30px;
+  height: 30px;
+  justify-self: center;
+  background: var(--tone-primary);
+  color: var(--tone-ink-on-primary);
+  border: none;
+  border-radius: var(--tone-radius-md);
+}
+.sidebar .brand-text { width: 100%; text-align: left; }
+.sidebar .nav-caption { padding-inline: 12px; margin-bottom: 8px; }
+.sidebar .nav-item > svg { justify-self: center; }
+.sidebar .nav-item:hover { color: var(--tone-ink); background: var(--tone-bg-hover); }
+.sidebar .nav-item[aria-current="page"] { background: var(--tone-bg-selected); color: var(--tone-ink); font-weight: 600; }
+.sidebar .sidebar-footer { margin-top: 10px; padding-inline: 12px; }
+.sidebar .switcher-menu { width: 100%; min-width: 0; border-radius: var(--tone-radius-md); box-shadow: var(--tone-shadow-sm); }
+.sidebar .switcher-item-main, .sidebar .switcher-add { justify-content: flex-start; box-shadow: none; }
+@media (max-width: 850px) {
+  .sidebar .nav-item, .sidebar .brand-switcher { gap: 7px; padding-inline: 7px; font-size: 13px; }
+}
+@media (max-width: 600px) {
+  .sidebar .nav-item { display: flex; justify-content: center; gap: 4px; padding: 0 4px; }
+  .sidebar nav { flex-wrap: wrap; }
+  .sidebar nav .nav-item { flex: 1 1 auto; width: auto; }
+}

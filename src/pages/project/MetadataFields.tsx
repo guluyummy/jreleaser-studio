@@ -56,36 +56,35 @@ export function MetadataFields({ interaction, metaNotice, setMetaNotice }: Props
   return (
     <div className="field meta-block">
       <div className="meta-head-row">
-        <label>{tp.metaTitle}</label>
-        <button type="button" className="btn btn-ghost btn-sm meta-fill-btn" onClick={fillDefaultMeta} title={tp.metaFillTitle}>
+        <p className="field-hint">{tp.metaHint}</p>
+        <button type="button" className="btn btn-ghost btn-sm meta-fill-btn tone-focus" onClick={fillDefaultMeta} title={tp.metaFillTitle}>
           {tp.metaFill}
         </button>
       </div>
-      <p className="field-hint">{tp.metaHint}</p>
       <div className="form-grid meta-grid">
         <div className="field">
           <label htmlFor="meta-group">{tp.metaLabels.javaGroupId}</label>
-          <input id="meta-group" className="token-input" placeholder={tp.metaPlaceholders.javaGroupId} value={config.javaGroupId} onBlur={() => markTouched('javaGroupId')} onChange={(e) => { noteInteraction(); setConfigField({ javaGroupId: e.target.value }) }} />
+          <input id="meta-group" className="token-input tone-focus" placeholder={tp.metaPlaceholders.javaGroupId} value={config.javaGroupId} onBlur={() => markTouched('javaGroupId')} onChange={(e) => { noteInteraction(); setConfigField({ javaGroupId: e.target.value }) }} />
         </div>
         <div className="field">
           <label htmlFor="meta-copyright">{tp.metaLabels.copyright}</label>
-          <input id="meta-copyright" className="token-input" placeholder={tp.metaPlaceholders.copyright} value={config.copyright} onBlur={() => markTouched('copyright')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ copyright: e.target.value }) }} />
+          <input id="meta-copyright" className="token-input tone-focus" placeholder={tp.metaPlaceholders.copyright} value={config.copyright} onBlur={() => markTouched('copyright')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ copyright: e.target.value }) }} />
         </div>
         <div className="field">
           <label htmlFor="meta-authors">{tp.metaAuthorsLabel}</label>
-          <input id="meta-authors" className="token-input" placeholder={tp.metaPlaceholders.authors} value={config.authors} onBlur={() => markTouched('authors')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ authors: e.target.value }) }} />
+          <input id="meta-authors" className="token-input tone-focus" placeholder={tp.metaPlaceholders.authors} value={config.authors} onBlur={() => markTouched('authors')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ authors: e.target.value }) }} />
         </div>
         <div className="field">
           <label htmlFor="meta-license">{tp.metaLabels.license}</label>
-          <input id="meta-license" className="token-input" placeholder={tp.metaPlaceholders.license} value={config.license} onBlur={() => markTouched('license')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ license: e.target.value }) }} />
+          <input id="meta-license" className="token-input tone-focus" placeholder={tp.metaPlaceholders.license} value={config.license} onBlur={() => markTouched('license')} onChange={(e) => { noteInteraction(); setMetaNotice(''); setConfigField({ license: e.target.value }) }} />
         </div>
         <div className="field">
           <label htmlFor="meta-homepage">{tp.metaLabels.homepage}</label>
-          <input id="meta-homepage" className="token-input" placeholder={tp.metaPlaceholders.homepage} value={config.homepage} onBlur={() => markTouched('homepage')} onChange={(e) => { noteInteraction(); setConfigField({ homepage: e.target.value }) }} />
+          <input id="meta-homepage" className="token-input tone-focus" placeholder={tp.metaPlaceholders.homepage} value={config.homepage} onBlur={() => markTouched('homepage')} onChange={(e) => { noteInteraction(); setConfigField({ homepage: e.target.value }) }} />
         </div>
         <div className="field">
           <label htmlFor="meta-docs">{tp.metaLabels.documentation}</label>
-          <input id="meta-docs" className="token-input" placeholder={tp.metaPlaceholders.documentation} value={config.documentation} onBlur={() => markTouched('documentation')} onChange={(e) => { noteInteraction(); setConfigField({ documentation: e.target.value }) }} />
+          <input id="meta-docs" className="token-input tone-focus" placeholder={tp.metaPlaceholders.documentation} value={config.documentation} onBlur={() => markTouched('documentation')} onChange={(e) => { noteInteraction(); setConfigField({ documentation: e.target.value }) }} />
         </div>
       </div>
       {metaNotice && <p className="field-hint">{metaNotice}</p>}

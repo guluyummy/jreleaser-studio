@@ -46,7 +46,7 @@ export function YamlEditor({ setNotice, yamlError, setYamlError, setView }: Prop
       <h3>{tp.yamlTitle}</h3>
       <p className="panel-desc">{tp.yamlDescription}</p>
       <textarea
-        className="yaml-editor"
+        className="yaml-editor tone-focus"
         value={yamlDraft}
         onChange={(e) => setDraft(e.target.value === generatedYaml ? null : e.target.value)}
         aria-label={tp.yamlAriaLabel}
@@ -55,9 +55,9 @@ export function YamlEditor({ setNotice, yamlError, setYamlError, setView }: Prop
       {draft !== null && <p className="field-hint field-hint-warn">{tp.resolveDraft}</p>}
       {yamlError && <p className="error-text" role="alert">{yamlError}</p>}
       <div className="form-actions save-row">
-        <button type="button" className="btn btn-primary" onClick={applyYaml}>{tp.yamlApply}</button>
-        <button type="button" className="btn btn-ghost" onClick={() => { setDraft(null); setYamlError('') }}>{draft === null ? tp.yamlRegenerate : tp.discardDraft}</button>
-        <button type="button" className="btn btn-ghost" disabled={draft !== null} onClick={() => setView('form')}>{tp.yamlBack}</button>
+        <button type="button" className="btn btn-primary tone-focus" onClick={applyYaml}>{tp.yamlApply}</button>
+        <button type="button" className="btn btn-ghost tone-focus" onClick={() => { setDraft(null); setYamlError('') }}>{draft === null ? tp.yamlRegenerate : tp.discardDraft}</button>
+        <button type="button" className="btn btn-ghost tone-focus" disabled={draft !== null} onClick={() => setView('form')}>{tp.yamlBack}</button>
       </div>
       <p className="hint">{tp.yamlLiveHint}</p>
       <pre className="version-box yaml-preview" aria-label={tp.yamlLiveHint}>{generatedYaml || tp.yamlEmptyPreview}</pre>

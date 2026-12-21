@@ -1,3 +1,4 @@
+import { Save } from 'lucide-react'
 import { errMsg, validateConfig } from '../../utils/appHelpers'
 import { toPosix } from '../../utils/project'
 import { useShared } from '../../context/ProjectContext'
@@ -43,10 +44,10 @@ export function SaveActions({ interaction, setNotice, notice, switchToYaml }: Pr
       )}
 
       <div className="form-actions save-row" onMouseDown={() => setSaveAttempted(true)}>
-        <button type="button" className="btn btn-primary" disabled={!canSave} onClick={() => void onSave()}>
-          {saving ? tp.saving : tp.save}
+        <button type="button" className="btn btn-primary tone-focus" disabled={!canSave} onClick={() => void onSave()}>
+          <Save size={15} aria-hidden />{saving ? tp.saving : tp.save}
         </button>
-        <button type="button" className="btn btn-ghost" disabled={staging} onClick={switchToYaml}>{tp.viewYaml}</button>
+        <button type="button" className="btn btn-ghost tone-focus" disabled={staging} onClick={switchToYaml}>{tp.viewYaml}</button>
         <span className="field-hint">{tp.targetFile(config.projectDir ? `${toPosix(config.projectDir).replace(/\/+$/, '')}/jreleaser.yml` : null)}</span>
       </div>
       {draft !== null && <p className="field-hint field-hint-warn">{tp.applyFirst}</p>}

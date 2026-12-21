@@ -55,7 +55,7 @@ export function ReleaseProgress({ logs, running, outcome }: Props) {
   return (
     <>
       <PipelineTrack nodes={STAGE_IDS.map((id, i) => ({ id, label: tpl.nodes[i].label, state: nodeStates[i] }))} />
-      <p className="status-line" role="status" aria-live="polite">
+      <p className="status-line tone-tabular" role="status" aria-live="polite">
         <span className={outcome?.success ? 'status-dot status-dot-ok' : outcome && !outcome.success ? 'status-dot status-dot-fail' : 'status-dot'} />
         {tpl.overallStatus}{overallText}{running ? tpl.runningButtonsNote : ''}
       </p>

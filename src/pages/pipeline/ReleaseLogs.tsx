@@ -25,7 +25,7 @@ export function ReleaseLogs({ logs, logOpen, setLogOpen, logBoxRef, dismissedDia
                 <strong>{d.title}</strong>
                 <button
                   type="button"
-                  className="diag-close"
+                  className="diag-close tone-focus"
                   aria-label={tpl.diagnosticCloseLabel(d.title)}
                   onClick={() => setDismissedDiagIds((prev) => new Set(prev).add(d.id))}
                 >
@@ -45,12 +45,12 @@ export function ReleaseLogs({ logs, logOpen, setLogOpen, logBoxRef, dismissedDia
             <h3>{tpl.logsTitle}</h3>
             <p className="panel-desc">{tpl.logsDescription}</p>
           </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLogOpen((v) => !v)} aria-expanded={logOpen}>
+          <button type="button" className="btn btn-ghost btn-sm tone-focus" onClick={() => setLogOpen((v) => !v)} aria-expanded={logOpen}>
             {logOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {logOpen ? tpl.logsCollapse : tpl.logsExpand}
           </button>
         </div>
         {logOpen && (
-          <div className="log-box" ref={logBoxRef} aria-label={tpl.logsAriaLabel}>
+          <div className="log-box tone-scrollbar" ref={logBoxRef} aria-label={tpl.logsAriaLabel}>
             {logs.length === 0 ? (
               <p className="log-empty">{tpl.logsEmpty}</p>
             ) : (

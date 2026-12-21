@@ -76,12 +76,12 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
       <div className="env-status" aria-live="polite">
         <div className="env-status-head"><span className={envDot} /><strong className="env-status-title">{env.title}</strong></div>
         <p className="status-line env-status-line" role="status">
-          {checking ? <Loader2 size={13} className="spin" /> : <span className={envDot} />}
+          {checking && <Loader2 size={13} className="spin" />}
           {checking || envProblem || (envReady ? c.ready : uploadFirst ? c.pending : single ? c.singleHint : c.hint)}
         </p>
         <p className="field-hint">GitHub · {owner || '—'}/{repo || '—'} · {c.branch} {tree?.branch ?? repoStatus?.defaultBranch ?? '—'} · {c.targetVersion} {version ? 'v' + version.replace(/^v/, '') : '—'}</p>
         {missingWorkflow && <div className="form-actions env-action-row">
-          <button type="button" className="btn btn-primary" disabled={blocked}
+          <button type="button" className="btn btn-primary tone-focus" disabled={blocked}
             onClick={() => session.current?.generateWorkflow()}>{c.generateWorkflow}</button>
         </div>}
         {noticeText && <p className="status-line" role="status"><span className="status-dot status-dot-ok" />{noticeText}</p>}
@@ -106,18 +106,18 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
         <label className="cb-field">{c.identityEmail}
           <input name="identityEmail" type="email" required maxLength={254} pattern=".+@.+\..+" disabled={blocked} />
         </label>
-        <button className="btn btn-primary" type="submit" disabled={blocked}>{c.identityRetry}</button>
+        <button className="btn btn-primary tone-focus" type="submit" disabled={blocked}>{c.identityRetry}</button>
       </form>}
       {uploadRetry === 'sync' && <div>
         <p className="field-hint">{c.syncHint}</p>
-        <button type="button" className="btn btn-primary" disabled={blocked}
+        <button type="button" className="btn btn-primary tone-focus" disabled={blocked}
           onClick={() => session.current?.retryUpload()}>{c.syncRetry}</button>
       </div>}
       <div className="form-actions save-row">
-        <button type="button" className={uploadFirst ? 'btn btn-primary btn-dry' : 'btn btn-ghost'} disabled={!uploadReady || blocked || repoStatus?.status === 'origin_mismatch'}
+        <button type="button" className={uploadFirst ? 'btn btn-primary btn-dry tone-focus' : 'btn btn-ghost tone-focus'} disabled={!uploadReady || blocked || repoStatus?.status === 'origin_mismatch'}
           onClick={() => session.current?.checkUpload()}><Upload size={14} strokeWidth={1.7} />{phase === 'uploadPreview' ? c.uploadChecking : phase === 'uploading' ? c.uploading : c.upload}</button>
         <div className="cb-split" role="group" aria-label={c.platform}>
-          <button type="button" className={uploadFirst ? 'btn btn-ghost' : 'btn btn-primary btn-dry'} disabled={!ready || blocked}
+          <button type="button" className={uploadFirst ? 'btn btn-ghost tone-focus' : 'btn btn-primary btn-dry tone-focus'} disabled={!ready || blocked}
             onClick={() => session.current?.check()}><Cloud size={14} strokeWidth={1.7} />{phase === 'checking' ? c.checking : phase === 'pushing' ? triggering : start[target]}</button>
           <label className={uploadFirst ? 'btn btn-ghost cb-select' : 'btn btn-primary cb-select'} title={c.platform}>
             <ChevronDown size={15} aria-hidden="true" />
@@ -131,8 +131,8 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
             </select>
           </label>
         </div>
-        {polling ? <button type="button" className="btn btn-ghost cb-refresh" onClick={() => session.current?.stop()}><OctagonX size={14} />{c.stop}</button>
-          : <button type="button" className="btn btn-ghost cb-refresh" disabled={blocked || !projectDir || !owner || !repo}
+        {polling ? <button type="button" className="btn btn-ghost cb-refresh tone-focus" onClick={() => session.current?.stop()}><OctagonX size={14} />{c.stop}</button>
+          : <button type="button" className="btn btn-ghost cb-refresh tone-focus" disabled={blocked || !projectDir || !owner || !repo}
             onClick={() => run ? session.current?.refresh() : session.current?.refreshRepo()}>
             <RefreshCw size={14} className={refreshing || checking ? 'spin' : undefined} />{refreshing ? c.refreshing : c.refresh}
           </button>}

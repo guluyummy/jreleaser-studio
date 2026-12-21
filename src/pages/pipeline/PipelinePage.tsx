@@ -1,3 +1,4 @@
+import './pipeline.css'
 import { useState } from 'react'
 import { ExternalLink, OctagonX, Play, Rocket, Send, Settings2, Terminal } from 'lucide-react'
 import { CloudBuild } from '../../components/CloudBuild'
@@ -24,16 +25,16 @@ export function PipelinePage() {
 
   const header = <>
     <div className="release-heading">
-      <h3>{tpl.title}</h3>
-      <button type="button" className="btn btn-ghost btn-sm release-mode-switch"
+      <h1 id="page-title">{t.nav.pipeline}</h1>
+      <button type="button" className="btn btn-ghost btn-sm release-mode-switch tone-focus"
         disabled={busy || running || ensuring}
         onClick={() => setMode(mode === 'cloud' ? 'local' : 'cloud')}>
         {mode === 'cloud' ? <Settings2 size={14} aria-hidden /> : <Rocket size={14} aria-hidden />}
         {mode === 'cloud' ? tpl.advancedLocal : tpl.backToCloud}
       </button>
     </div>
-    <p className="panel-desc">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
-    <p className="field-hint">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
+    <p className="panel-desc tone-wrap-phrase">{mode === 'cloud' ? tpl.cloudHint : tpl.localHint}</p>
+    <p className="field-hint release-path">{tpl.currentFolder}{config.projectDir ? <code className="inline-code">{config.projectDir}</code> : <span className="field-hint-warn">{tpl.noFolderWarn}</span>}</p>
   </>
   if (mode === 'cloud') return <CloudBuild
     projectDir={config.projectDir} owner={owner} repo={repo}
@@ -51,23 +52,23 @@ export function PipelinePage() {
         {stagingFailed && <p role="alert" className="error-text">{t.project.stageBlocked}</p>}
         {config.projectDir && isDirty && <p className="field-hint field-hint-warn">{draft !== null ? t.project.applyFirst : t.project.dirty}</p>}
         <div className="form-actions save-row">
-          <button type="button" className="btn btn-primary btn-dry" disabled={disabled} onClick={() => void start('dryRun')}>
+          <button type="button" className="btn btn-primary btn-dry tone-focus" disabled={disabled} onClick={() => void start('dryRun')}>
             <Play size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.dryRun}
           </button>
-          <button type="button" className="btn btn-danger" disabled={disabled || blocked || !ownerRepoFilled || stagingFailed} onClick={() => void start('publish')}>
+          <button type="button" className="btn btn-danger tone-focus" disabled={disabled || blocked || !ownerRepoFilled || stagingFailed} onClick={() => void start('publish')}>
             <Send size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.release}
           </button>
           {running && (
-            <button type="button" className="btn btn-danger" disabled={cancelling} onClick={() => void onCancel()}>
+            <button type="button" className="btn btn-danger tone-focus" disabled={cancelling} onClick={() => void onCancel()}>
               <OctagonX size={14} strokeWidth={1.7} /> {cancelling ? tpl.cancelling : tpl.cancel}
             </button>
           )}
           {showGitHubButton && (
-            <button type="button" className="btn btn-ghost" onClick={() => void onOpenGitHub()}>
+            <button type="button" className="btn btn-ghost tone-focus" onClick={() => void onOpenGitHub()}>
               <ExternalLink size={14} strokeWidth={1.7} /> {tpl.viewOnGitHub}
             </button>
           )}
-          <button type="button" className="btn btn-ghost" disabled={checking} onClick={() => void onCheck()}>
+          <button type="button" className="btn btn-ghost tone-focus" disabled={checking} onClick={() => void onCheck()}>
             <Terminal size={14} strokeWidth={1.7} /> {checking ? tpl.checking : tpl.checkEngine}
           </button>
         </div>

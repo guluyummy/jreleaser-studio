@@ -45,5 +45,4 @@
 .cb-select:has(select:disabled) { opacity: .5; }
 .cb-select select:disabled { cursor: not-allowed; }
 .cloud-build .pipe-skipped { opacity: .65; background: var(--sidebar); border: 1px dashed var(--border-strong); }
-.cloud-build .pipe-skipped :is(.pipe-label, .pipe-state, .pipe-icon, .pipe-sub) { color: #191919; }
-:root[data-theme="dark"] .cloud-build .pipe-skipped :is(.pipe-label, .pipe-state, .pipe-icon, .pipe-sub) { color: var(--text); }
+.cloud-build .pipe-skipped :is(.pipe-label, .pipe-state, .pipe-icon, .pipe-sub) { color: var(--tone-ink); }

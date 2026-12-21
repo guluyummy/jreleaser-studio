@@ -1,4 +1,5 @@
-import { useState, useSyncExternalStore } from 'react'
+import './sidebar.css'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { History, KeyRound, Rocket, Settings, Settings2 } from 'lucide-react'
 import { version as appVersion } from '../package.json'
 import { SettingsProvider, useI18n } from './i18n'
@@ -16,6 +17,7 @@ function AppShell() {
   const { t } = useI18n()
   const [activeId, setActiveId] = useState<string>('project')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const closeSettings = useCallback(() => setSettingsOpen(false), [])
   const { shared, session, loading, switcher, onRolledBack, refreshAfterRollback } = useProjectSession()
   const { config, busy, staging, setBusy } = shared
   const { switcherNotice } = switcher
@@ -41,24 +43,24 @@ function AppShell() {
               <button key={id} type="button" disabled={busy} onClick={() => {
                 if (id === 'project' || id === 'pipeline') refreshAfterRollback()
                 setActiveId(id)
-              }} aria-current={id === activeId ? 'page' : undefined} className="nav-item flex items-center gap-3" data-active={id === activeId}>
-                <Icon size={17} strokeWidth={1.7} /><span>{label}</span>
+              }} aria-current={id === activeId ? 'page' : undefined} className="nav-item tone-focus" data-active={id === activeId}>
+                <Icon size={18} strokeWidth={1.7} aria-hidden /><span>{label}</span>
               </button>
             ))}
           </nav>
           <div className="sidebar-foot mt-auto">
-            <button type="button" className="nav-item sidebar-settings flex items-center gap-3" onClick={() => setSettingsOpen(true)}>
-              <Settings size={17} strokeWidth={1.7} /><span>{t.nav.settings}</span>
+            <button type="button" className="nav-item sidebar-settings tone-focus" onClick={() => setSettingsOpen(true)}>
+              <Settings size={18} strokeWidth={1.7} aria-hidden /><span>{t.nav.settings}</span>
             </button>
             <div className="sidebar-footer version">v{appVersion} · macOS/Windows</div>
           </div>
         </aside>
         <main className="workspace flex min-w-0 flex-col">
-          <div className="workspace-scroll">
-            <section inert={loading} key={`${page.id}-${session}`} className="page-content" aria-labelledby="page-title">
-              <div className="page-heading">
+          <div className="workspace-scroll tone-scrollbar">
+            <section inert={loading} key={`${page.id}-${session}`} className={page.id === 'pipeline' ? 'page-content release-page' : 'page-content'} aria-labelledby="page-title">
+              {page.id !== 'project' && page.id !== 'pipeline' && <div className="page-heading">
                 <h1 id="page-title">{page.label}</h1><p>{page.description}</p>
-              </div>
+              </div>}
               {switcherNotice && <p role="status" className="field-hint">{switcherNotice}</p>}
               {stateError && <p role="alert" className="error-text">{t.nav.stateError}</p>}
               {loading && <p role="status">{t.project.readingConfig}</p>}
@@ -73,7 +75,7 @@ function AppShell() {
           </div>
         </main>
       </div>
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen} onClose={closeSettings} />
     </SharedContext.Provider>
   )
 }

@@ -22,7 +22,7 @@ export function failure(error: unknown): Failure {
 
 export function ErrorNotice({ error }: { error: Failure }) {
   const { t: { history: h } } = useI18n()
-  return <p role="alert" className="gh-error">{Object.hasOwn(h.errors, error.code) ? h.errors[error.code] : h.errors.git_failed}</p>
+  return <p role="alert" className="gh-error tone-wrap-phrase" style={{ color: 'var(--tone-danger-ink)' }}>{Object.hasOwn(h.errors, error.code) ? h.errors[error.code] : h.errors.git_failed}</p>
 }
 
 export function graph(projectDir: string, limit = 100) {

@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import './project.css'
+import { ChevronRight, CodeXml, SlidersHorizontal } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useShared } from '../../context/ProjectContext'
 import { useI18n } from '../../i18n'
 import { editorView } from '../../utils/projectEditor'
@@ -13,7 +15,9 @@ import { YamlEditor } from './YamlEditor'
 export function ProjectPage() {
   const { t } = useI18n()
   const tp = t.project
-  const { staging, draft } = useShared()
+  const { staging, draft, config, stagingFailed } = useShared()
+  const artifacts = useRef<HTMLDetailsElement>(null)
+  const fileCount = config.artifacts.length
   const [selectedView, setView] = useState<'form' | 'yaml'>(() => editorView('form', draft))
   const view = editorView(selectedView, draft)
   const [yamlError, setYamlError] = useState('')
@@ -22,6 +26,12 @@ export function ProjectPage() {
   const interaction = useFormInteraction()
   const dragOver = useArtifactDrop(view, interaction.markTouched, setNotice)
 
+  useLayoutEffect(() => {
+    if (artifacts.current && (fileCount || dragOver || staging || stagingFailed)) {
+      artifacts.current.open = true
+    }
+  }, [view, fileCount, dragOver, staging, stagingFailed])
+
   function switchToYaml() {
     setYamlError('')
     setView('yaml')
@@ -29,27 +39,37 @@ export function ProjectPage() {
 
   return (
     <>
-      <div className="panel view-switch-bar">
+      <header className="view-switch-bar project-header">
         <div>
-          <h3>{tp.title}</h3>
-          <p className="panel-desc">{tp.description}</p>
+          <h1 id="page-title">{t.nav.project}</h1>
+          <p className="panel-desc tone-wrap-phrase">{t.nav.projectDescription}</p>
         </div>
         <div className="segmented" role="tablist" aria-label={tp.viewLabel}>
-          <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active' : 'seg-btn'} disabled={draft !== null} onClick={() => setView('form')}>
-            {tp.formTab}
+          <button type="button" role="tab" aria-selected={view === 'form'} className={view === 'form' ? 'seg-btn seg-active tone-focus' : 'seg-btn tone-focus'} disabled={draft !== null} onClick={() => setView('form')}>
+            <SlidersHorizontal size={15} aria-hidden />{tp.formTab}
           </button>
-          <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active' : 'seg-btn'} disabled={staging} onClick={switchToYaml}>
-            {tp.yamlTab}
+          <button type="button" role="tab" aria-selected={view === 'yaml'} className={view === 'yaml' ? 'seg-btn seg-active tone-focus' : 'seg-btn tone-focus'} disabled={staging} onClick={switchToYaml}>
+            <CodeXml size={16} aria-hidden />{tp.yamlTab}
           </button>
         </div>
-      </div>
+      </header>
 
       {view === 'form' ? (
-        <div className="panel">
+        <div className="project-form">
           <ProjectFields interaction={interaction} setNotice={setNotice} />
-          <MetadataFields interaction={interaction} metaNotice={metaNotice} setMetaNotice={setMetaNotice} />
           <RepositoryFields interaction={interaction} />
-          <ArtifactFields interaction={interaction} setNotice={setNotice} dragOver={dragOver} />
+          <details className="project-meta">
+            <summary className="tone-focus"><ChevronRight size={16} aria-hidden />{tp.metaTitle}</summary>
+            <MetadataFields interaction={interaction} metaNotice={metaNotice} setMetaNotice={setMetaNotice} />
+          </details>
+          <details ref={artifacts} className="project-meta project-artifacts">
+            <summary className="tone-focus">
+              <ChevronRight size={16} aria-hidden />{tp.artifactsLabel}
+              {fileCount > 0 && <span className="artifact-count tone-tabular">{fileCount}</span>}
+              {stagingFailed && <span className="field-hint-warn">{tp.stageBlocked}</span>}
+            </summary>
+            <ArtifactFields interaction={interaction} setNotice={setNotice} dragOver={dragOver} />
+          </details>
           <SaveActions interaction={interaction} setNotice={setNotice} notice={notice} switchToYaml={switchToYaml} />
         </div>
       ) : (

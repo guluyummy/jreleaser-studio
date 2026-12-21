@@ -61,13 +61,12 @@ export function ArtifactFields({ interaction, setNotice, dragOver }: Props) {
 
   return (
     <div className={`field artifact-block${dragOver ? ' drag-over' : ''}`}>
-      <label>{tp.artifactsLabel}</label>
       <div className="row-actions">
-        <button type="button" className="btn" onClick={() => void onPickArtifacts()} disabled={!config.projectDir}>
+        <button type="button" className="btn tone-focus" onClick={() => void onPickArtifacts()} disabled={!config.projectDir}>
           <File size={14} strokeWidth={1.7} /> {tp.addArtifacts}
         </button>
         {!config.projectDir && <span className="field-hint">{tp.artifactsNeedFolder}</span>}
-        <span className="field-hint">{tp.dragHint}</span>
+        {config.projectDir && <span className="field-hint">{tp.dragHint}</span>}
       </div>
       {staging && <p role="status">{tp.staging}</p>}
       {config.artifacts.length === 0 ? (
@@ -88,8 +87,8 @@ export function ArtifactFields({ interaction, setNotice, dragOver }: Props) {
                   {record && record.source !== abs && <span className="artifact-staged-note break-all">{tp.artifactStagedNote} · {record.source} → {abs}</span>}
                   {failed && <span role="alert" className="artifact-warn">{record?.error ? tp.stageErrors[record.error] : tp.needsStaging}</span>}
                 </div>
-                {failed && <button type="button" className="btn btn-ghost btn-sm" disabled={staging} onClick={() => void addArtifacts([abs])}>{tp.retry}</button>}
-                <button type="button" className="btn btn-ghost btn-sm" disabled={staging} onClick={() => removeArtifact(abs)} aria-label={tp.removeArtifactLabel(baseName(abs))}>
+                {failed && <button type="button" className="btn btn-ghost btn-sm tone-focus" disabled={staging} onClick={() => void addArtifacts([abs])}>{tp.retry}</button>}
+                <button type="button" className="btn btn-ghost btn-sm tone-focus" disabled={staging} onClick={() => removeArtifact(abs)} aria-label={tp.removeArtifactLabel(baseName(abs))}>
                   <Trash2 size={13} strokeWidth={1.7} /> {tp.removeArtifact}
                 </button>
               </li>

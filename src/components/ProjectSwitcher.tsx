@@ -54,7 +54,7 @@ export function ProjectSwitcher({ recentProjects, switcherNotice, setSwitcherNot
     <div className="brand-wrap" ref={switcherRef}>
       <button
         type="button"
-        className="brand brand-switcher"
+        className="brand brand-switcher tone-focus"
         disabled={busy || staging}
         aria-haspopup="menu"
         aria-expanded={switcherOpen}
@@ -81,7 +81,7 @@ export function ProjectSwitcher({ recentProjects, switcherNotice, setSwitcherNot
                   <li key={item.projectDir} className={isCurrent ? 'switcher-item switcher-item-active' : 'switcher-item'}>
                     <button
                       type="button"
-                      className="switcher-item-main"
+                      className="switcher-item-main tone-focus"
                       role="menuitem"
                       aria-current={isCurrent ? 'true' : undefined}
                       onClick={() => { setSwitcherOpen(false); switchToProject(item.projectDir) }}
@@ -94,7 +94,7 @@ export function ProjectSwitcher({ recentProjects, switcherNotice, setSwitcherNot
                     </button>
                     <button
                       type="button"
-                      className="switcher-remove"
+                      className="switcher-remove tone-focus"
                       aria-label={t.nav.removeProject(item.name || baseName(item.projectDir))}
                       title={t.nav.removeProject(item.name || baseName(item.projectDir))}
                       onClick={() => onRemoveRecentProject(item.projectDir)}
@@ -108,7 +108,7 @@ export function ProjectSwitcher({ recentProjects, switcherNotice, setSwitcherNot
           )}
           <button
             type="button"
-            className="switcher-add"
+            className="switcher-add tone-focus"
             role="menuitem"
             onClick={() => { setSwitcherOpen(false); void onAddProjectFromSwitcher() }}
           >

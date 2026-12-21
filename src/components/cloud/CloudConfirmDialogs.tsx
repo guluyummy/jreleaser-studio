@@ -5,7 +5,7 @@ import type { CloudProject, CloudState, createCloudSession } from '../../utils/c
 function UploadPaths({ title, paths }: { title: string; paths: string[] }) {
   return <section className="cb-paths">
     <strong>{title} ({paths.length})</strong>
-    {paths.length > 0 && <ul aria-label={title} tabIndex={0}>
+    {paths.length > 0 && <ul className="tone-scrollbar tone-focus" aria-label={title} tabIndex={0}>
       {paths.map(path => <li key={path}><code>{path}</code></li>)}
     </ul>}
   </section>
@@ -52,7 +52,7 @@ export function CloudConfirmDialogs({ project, platformLabel, state, session }: 
       <dl>
         <dt>{c.repository}</dt><dd><strong>{owner}/{repo}</strong></dd>
         {uploadSetup === 'create' && <><dt>{c.visibility}</dt><dd>
-          <select className="settings-select" aria-label={c.visibility} value={publicRepo ? 'public' : 'private'}
+          <select className="settings-select tone-focus" aria-label={c.visibility} value={publicRepo ? 'public' : 'private'}
             onChange={event => session.current?.setPublicRepo(event.target.value === 'public')}>
             <option value="private">{c.private}</option><option value="public">{c.public}</option>
           </select>
@@ -77,8 +77,8 @@ export function CloudConfirmDialogs({ project, platformLabel, state, session }: 
         <UploadPaths title={c.ignoredArtifacts} paths={upload.ignoredArtifacts} />
       </>}
       <div className="cb-row">
-        <button type="button" className="btn" onClick={() => session.current?.cancel()}>{c.cancel}</button>
-        <button type="button" className="btn btn-primary" onClick={() => session.current?.confirmUpload()}>{uploadSetup === 'create' ? c.createUpload : uploadSetup === 'link' ? c.linkUpload : c.uploadCommit}</button>
+        <button type="button" className="btn tone-focus" onClick={() => session.current?.cancel()}>{c.cancel}</button>
+        <button type="button" className="btn btn-primary tone-focus" onClick={() => session.current?.confirmUpload()}>{uploadSetup === 'create' ? c.createUpload : uploadSetup === 'link' ? c.linkUpload : c.uploadCommit}</button>
       </div>
     </dialog>}
     {preview && <dialog className="cb-confirm" ref={dialog} aria-labelledby="cb-title" onCancel={event => {
@@ -98,8 +98,8 @@ export function CloudConfirmDialogs({ project, platformLabel, state, session }: 
         <dt>{c.workflow}</dt><dd>{preview.workflow}</dd>
       </dl>
       <div className="cb-row">
-        <button type="button" className="btn" onClick={() => session.current?.cancel()}>{c.cancel}</button>
-        <button type="button" className="btn btn-primary" onClick={() => session.current?.confirm()}>{single ? c.dispatchBuild : c.push}</button>
+        <button type="button" className="btn tone-focus" onClick={() => session.current?.cancel()}>{c.cancel}</button>
+        <button type="button" className="btn btn-primary tone-focus" onClick={() => session.current?.confirm()}>{single ? c.dispatchBuild : c.push}</button>
       </div>
     </dialog>}
   </>

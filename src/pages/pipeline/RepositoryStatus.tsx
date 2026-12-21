@@ -64,7 +64,7 @@ export function RepositoryStatus({
       ) : envChecking ? (
         <p className="status-line env-status-line" role="status"><Loader2 size={13} className="spin" />{env.checking}</p>
       ) : envReady ? (
-        <p className="status-line env-status-line" role="status"><span className="status-dot status-dot-ok" />{env.ready}</p>
+        <p className="status-line env-status-line" role="status">{env.ready}</p>
       ) : (
         <>
           {missingItems.length > 0 && (
@@ -81,13 +81,13 @@ export function RepositoryStatus({
       {ownerRepoFilled && <p className="field-hint">GitHub · {destination}{envState?.defaultBranch && ' · ' + env.defaultBranch + ' ' + envState.defaultBranch}</p>}
       {config.projectDir.trim() && envState?.repoExists === false && (
         <div className="form-actions env-action-row">
-            <label>{env.visibility} <select className="settings-select" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
+            <label>{env.visibility} <select className="settings-select tone-focus" disabled={busy} value={isPublic ? 'public' : 'private'} onChange={event => setPublic(event.target.value === 'public')}>
               <option value="public">{env.public}</option>
               <option value="private">{env.private}</option>
             </select></label>
         </div>
       )}
-      {blocked && <button type="button" className="btn btn-ghost btn-sm" disabled={busy || envChecking} onClick={recheck}>{env.recheck}</button>}
+      {blocked && <button type="button" className="btn btn-ghost btn-sm tone-focus" disabled={busy || envChecking} onClick={recheck}>{env.recheck}</button>}
       {showSetupSteps && (
         <div className="setup-steps" role="list" aria-label={env.stepsLabel}>
           {(Object.keys(setupSteps) as SetupStepId[]).map((step) => {
