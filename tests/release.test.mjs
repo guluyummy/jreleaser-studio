@@ -102,3 +102,23 @@ test('each localized confirmation includes the target and selected visibility', 
     assert.ok(dict.pipeline.releaseConfirmMessage('/folder', 'team/app').includes('team/app'))
   }
 })
+
+test('publish checks tag existence before confirmation and stops without overwriting when tag exists', async () => {
+  const flow = scenario({
+    checkTag: async () => {
+      flow.calls.push('checkTag')
+      throw new Error('tag_exists')
+    },
+  })
+  await assert.rejects(flow.start('publish'), /tag_exists/)
+  assert.deepEqual(flow.calls, ['check', 'checkTag'])
+
+  const dry = scenario({
+    checkTag: async () => {
+      dry.calls.push('checkTag')
+      throw new Error('should not run on dryRun')
+    },
+  })
+  assert.equal(await dry.start('dryRun'), true)
+  assert.deepEqual(dry.calls, ['dry'])
+})

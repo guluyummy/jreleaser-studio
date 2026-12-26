@@ -169,6 +169,49 @@ pub fn generate_cloud_workflow_template(
     template::generate_workflow_template(&project_dir).map_err(String::from)
 }
 
+async fn check_tag_absent_with_remote(
+    dir: &Path,
+    tag: &str,
+    url: String,
+    read_secret: impl FnOnce() -> Result<Option<String>, String>,
+) -> BuildResult<String> {
+    git::ensure_local_tag_absent(dir, tag).await?;
+    let token = read_secret()
+        .map_err(|_| "token_missing")?
+        .ok_or("token_missing")?;
+    if !token_is_plausible(&token) {
+        return Err("token_missing");
+    }
+    let remote = git::Remote::new(url, token.trim()).await?;
+    remote.ensure_tag_absent(tag).await?;
+    Ok(tag.to_owned())
+}
+
+#[tauri::command]
+pub async fn check_release_tag_absent(
+    project_dir: String,
+    owner: String,
+    repo: String,
+    version: String,
+) -> Result<String, String> {
+    let (owner, repo) = (owner.trim(), repo.trim());
+    if !validate_owner_repo(owner, repo) || project_dir.trim().is_empty() {
+        return Err("invalid_input".to_string());
+    }
+    let tag = release_tag(&version).map_err(String::from)?;
+    let dir = Path::new(&project_dir)
+        .canonicalize()
+        .map_err(|_| "invalid_project".to_string())?;
+    check_tag_absent_with_remote(
+        &dir,
+        &tag,
+        remote_https_url(owner, repo),
+        crate::vault::read_secret,
+    )
+    .await
+    .map_err(String::from)
+}
+
 #[tauri::command]
 pub async fn trigger_cloud_build(
     project_dir: String,

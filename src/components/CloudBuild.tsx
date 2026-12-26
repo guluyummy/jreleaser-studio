@@ -49,6 +49,7 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
   const noticeText = notice === 'workflow_generated' ? c.workflowGeneratedHint
     : notice === 'repo_created' ? c.repoCreatedHint : notice === 'repo_ready' ? c.repoReadyHint : undefined
   const blocked = busy || !!phase || polling || refreshing
+  const publishing = phase === 'checking' || phase === 'confirming' || phase === 'pushing' || Boolean(polling)
   const nodes = ['git sync', single ? 'dispatch' : 'git tag', 'macos', 'windows', 'release'].map((id, i) => {
     const stage = stages[i]
     const style: NodeState = stage === 'pending' ? 'waiting' : stage === 'cancelled' ? 'failed' : stage
@@ -92,6 +93,7 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
         {p.overallStatus}{overall}{run && (polling ? ' · ' + c.polling : result?.status !== 'completed' && ' · ' + c.stopped)}
       </p>
       {state.waitingTimedOut && <p className="field-hint" role="status">{c.waitingTimeout}</p>}
+      {state.retryVersion && <p className="field-hint" role="status">{c.retryVersionHint(state.retryVersion)}</p>}
       {issue && issue !== repoError && !['dirty', 'workflow_missing'].includes(issue) && <p className="error-text" role="alert">
         {run && issue === 'head_changed' ? c.statusHeadChanged : describe(issue)}
       </p>}
@@ -118,7 +120,7 @@ function BuildCard({ projectDir, owner, repo, version, children, busy, setBusy, 
           onClick={() => session.current?.checkUpload()}><Upload size={14} strokeWidth={1.7} />{phase === 'uploadPreview' ? c.uploadChecking : phase === 'uploading' ? c.uploading : c.upload}</button>
         <div className="cb-split" role="group" aria-label={c.platform}>
           <button type="button" className={uploadFirst ? 'btn btn-ghost tone-focus' : 'btn btn-primary btn-dry tone-focus'} disabled={!ready || blocked}
-            onClick={() => session.current?.check()}><Cloud size={14} strokeWidth={1.7} />{phase === 'checking' ? c.checking : phase === 'pushing' ? triggering : start[target]}</button>
+            onClick={() => session.current?.check()}><Cloud size={14} strokeWidth={1.7} />{publishing ? c.publishing : start[target]}</button>
           <label className={uploadFirst ? 'btn btn-ghost cb-select' : 'btn btn-primary cb-select'} title={c.platform}>
             <ChevronDown size={15} aria-hidden="true" />
             <select aria-label={c.platform} value={target} disabled={blocked}

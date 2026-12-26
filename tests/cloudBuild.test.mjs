@@ -666,3 +666,29 @@ test('platform options and actions have distinct bilingual labels', () => {
     for (const key of ['dispatch_failed', 'dispatch_unsupported', 'auth']) assert.ok(c.errors[key])
   }
 })
+
+test('network failure locks retryVersion and reuses the same version on retry without generating a new one', async t => {
+  const s = setup(t, [target, 'network', target, target, queued])
+  await s.check()
+  await s.confirm()
+  assert.equal(s.latest().error, 'network')
+  assert.equal(s.latest().retryVersion, project.version)
+  await s.check()
+  await s.confirm()
+  await flush()
+  assert.equal(s.latest().retryVersion, undefined)
+  assert.equal(s.calls[2][0], 'check_cloud_build_ready')
+  assert.equal(s.calls[2][1].version, project.version)
+  assert.equal(s.calls[3][0], 'trigger_cloud_build')
+  assert.equal(s.calls[3][1].version, project.version)
+})
+
+test('tag_exists stops release without overwriting and clears retryVersion', async t => {
+  const s = setup(t, ['network', 'tag_exists'])
+  await s.check()
+  assert.equal(s.latest().retryVersion, project.version)
+  await s.check()
+  assert.equal(s.latest().error, 'tag_exists')
+  assert.equal(s.latest().retryVersion, undefined)
+  assert.equal(s.calls.some(([cmd]) => cmd === 'trigger_cloud_build'), false)
+})

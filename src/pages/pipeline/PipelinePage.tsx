@@ -18,7 +18,7 @@ export function PipelinePage() {
   const owner = cleanRepoPart(config.owner)
   const repo = cleanRepoPart(config.repo)
   const {
-    ensuring, blocked, status, logs, panel, outcome, running, cancelling,
+    ensuring, blocked, status, logs, panel, outcome, running, cancelling, publishing, retryVersion,
     disabled, ownerRepoFilled, showGitHubButton, checking, version, error,
     start, onCancel, onCheck, onOpenGitHub,
   } = useRelease(mode, owner, repo)
@@ -55,8 +55,8 @@ export function PipelinePage() {
           <button type="button" className="btn btn-primary btn-dry tone-focus" disabled={disabled} onClick={() => void start('dryRun')}>
             <Play size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.dryRun}
           </button>
-          <button type="button" className="btn btn-danger tone-focus" disabled={disabled || blocked || !ownerRepoFilled || stagingFailed} onClick={() => void start('publish')}>
-            <Send size={14} strokeWidth={1.7} /> {running ? tpl.running : tpl.release}
+          <button type="button" className="btn btn-danger tone-focus" disabled={disabled || publishing || blocked || !ownerRepoFilled || stagingFailed} onClick={() => void start('publish')}>
+            <Send size={14} strokeWidth={1.7} /> {publishing ? tpl.publishing : tpl.release}
           </button>
           {running && (
             <button type="button" className="btn btn-danger tone-focus" disabled={cancelling} onClick={() => void onCancel()}>
@@ -80,6 +80,7 @@ export function PipelinePage() {
             <pre className="version-box">{version}</pre>
           </div>
         )}
+        {retryVersion && <p className="field-hint" role="status">{tpl.retryVersionHint(retryVersion)}</p>}
         {error && <p className="error-text" role="alert">{error}</p>}
       </div>
       <ReleaseLogs logs={logs} {...panel} />

@@ -78,7 +78,7 @@ export function CloudConfirmDialogs({ project, platformLabel, state, session }: 
       </>}
       <div className="cb-row">
         <button type="button" className="btn tone-focus" onClick={() => session.current?.cancel()}>{c.cancel}</button>
-        <button type="button" className="btn btn-primary tone-focus" onClick={() => session.current?.confirmUpload()}>{uploadSetup === 'create' ? c.createUpload : uploadSetup === 'link' ? c.linkUpload : c.uploadCommit}</button>
+        <button type="button" className="btn btn-primary tone-focus" disabled={state.phase !== 'uploadConfirm'} onClick={() => session.current?.confirmUpload()}>{uploadSetup === 'create' ? c.createUpload : uploadSetup === 'link' ? c.linkUpload : c.uploadCommit}</button>
       </div>
     </dialog>}
     {preview && <dialog className="cb-confirm" ref={dialog} aria-labelledby="cb-title" onCancel={event => {
@@ -99,7 +99,7 @@ export function CloudConfirmDialogs({ project, platformLabel, state, session }: 
       </dl>
       <div className="cb-row">
         <button type="button" className="btn tone-focus" onClick={() => session.current?.cancel()}>{c.cancel}</button>
-        <button type="button" className="btn btn-primary tone-focus" onClick={() => session.current?.confirm()}>{single ? c.dispatchBuild : c.push}</button>
+        <button type="button" className="btn btn-primary tone-focus" disabled={state.phase !== 'confirming'} onClick={() => session.current?.confirm()}>{single ? c.dispatchBuild : c.push}</button>
       </div>
     </dialog>}
   </>

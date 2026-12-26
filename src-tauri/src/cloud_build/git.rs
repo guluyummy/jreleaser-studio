@@ -48,6 +48,13 @@ async fn read(dir: &Path, args: &[&str]) -> BuildResult<String> {
         .to_owned())
 }
 
+pub(super) async fn ensure_local_tag_absent(dir: &Path, tag: &str) -> BuildResult<()> {
+    if !dir.join(".git").exists() {
+        return Ok(());
+    }
+    ensure_absent(dir, &format!("refs/tags/{tag}")).await
+}
+
 async fn ensure_absent(dir: &Path, reference: &str) -> BuildResult<()> {
     let out = run(local(dir).args(["show-ref", "--verify", "--quiet", reference])).await?;
     match out.status.code() {
@@ -195,6 +202,24 @@ impl<'a> Remote<'a> {
             .args(["-c", "credential.helper=", "-c", HELPER])
             .stderr(Stdio::piped());
         cmd
+    }
+
+    pub async fn ensure_tag_absent(&self, tag: &str) -> BuildResult<()> {
+        let reference = format!("refs/tags/{tag}");
+        let mut cmd = self.authenticated();
+        cmd.args(["ls-remote", "--refs", "--", &self.url, &reference]);
+        let out = run(&mut cmd).await.map_err(|_| "network")?;
+        if !out.status.success() {
+            return Err(if auth_error(&out) { "auth" } else { "network" });
+        }
+        let refs = std::str::from_utf8(&out.stdout).map_err(|_| "git_failed")?;
+        for line in refs.lines() {
+            let (_, name) = line.split_once('\t').ok_or("git_failed")?;
+            if name == reference {
+                return Err("tag_exists");
+            }
+        }
+        Ok(())
     }
 
     pub async fn check(&self, local: &Local) -> BuildResult<()> {

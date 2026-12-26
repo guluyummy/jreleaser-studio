@@ -657,3 +657,31 @@ fn dispatch_validate_tolerates_whitespace_reformatting_but_rejects_logic_changes
         Err("dispatch_unsupported")
     );
 }
+
+#[tokio::test]
+async fn check_tag_absent_blocks_existing_local_or_remote_tag() {
+    let dir = repo();
+    let remote = tempfile::tempdir().unwrap();
+    run(remote.path(), &["init", "--bare", "--template="]);
+    run(dir.path(), &["push", remote.path().to_str().unwrap(), "main"]);
+    let url = remote.path().to_str().unwrap().to_owned();
+    let token = || Ok(Some("ghp_1234567890abcdef".to_owned()));
+
+    assert_eq!(
+        check_tag_absent_with_remote(dir.path(), "v0.9.1", url.clone(), token).await,
+        Ok("v0.9.1".to_owned())
+    );
+
+    run(dir.path(), &["tag", "v0.9.1"]);
+    assert_eq!(
+        check_tag_absent_with_remote(dir.path(), "v0.9.1", url.clone(), token).await,
+        Err("tag_exists")
+    );
+
+    run(dir.path(), &["push", &url, "refs/tags/v0.9.1"]);
+    run(dir.path(), &["tag", "-d", "v0.9.1"]);
+    assert_eq!(
+        check_tag_absent_with_remote(dir.path(), "v0.9.1", url, token).await,
+        Err("tag_exists")
+    );
+}

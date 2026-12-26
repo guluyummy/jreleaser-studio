@@ -47,6 +47,7 @@ export type CloudState = {
   polling?: boolean
   waitingTimedOut?: boolean
   refreshing?: boolean
+  retryVersion?: string
   error?: string
   repo?: CheckResult | null
   // 仓库 setup 区专用错误，与主 error（云端打包/上传错误）隔离；setupError 为同值别名。
@@ -73,6 +74,8 @@ export function repoSetupAction(repo: CloudState['repo']) {
   if (repo.repoExists === false) return 'create'
   if (repo.repoExists && !repo.hasOrigin) return 'link'
 }
+
+const RETRYABLE_RELEASE_ERRORS = new Set(['network', 'push_unknown', 'push_failed', 'dispatch_failed', 'api_failed'])
 
 // Each mounted project owns its lock, timer and request generation.
 export function createCloudSession(input: CloudProject, invoke: Invoke,
@@ -290,12 +293,17 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   async function check() {
     if (disposed || state.phase || state.polling || state.refreshing) return
     const id = invalidate()
+    const version = state.retryVersion ?? project.version
     update({ phase: 'checking', error: undefined, notice: undefined, run: undefined, result: undefined, waitingTimedOut: false })
     try {
-      const preview = await invoke<Target>('check_cloud_build_ready', { ...project })
+      const preview = await invoke<Target>('check_cloud_build_ready', { ...project, version })
       if (generation === id) update({ phase: 'confirming', preview: { ...preview, ...selection } })
     } catch (reason) {
-      if (generation === id) update({ phase: undefined, error: cloudError(reason) })
+      if (generation === id) {
+        const error = cloudError(reason)
+        const retryVersion = RETRYABLE_RELEASE_ERRORS.has(error) ? version : error === 'tag_exists' ? undefined : state.retryVersion
+        update({ phase: undefined, error, retryVersion })
+      }
     }
   }
 
@@ -310,6 +318,7 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
   async function confirm() {
     if (disposed || state.phase !== 'confirming' || !state.preview) return
     const id = invalidate()
+    const version = state.retryVersion ?? project.version
     const { headSha: expectedHead, branch } = state.preview
     if (project.target && !branch) {
       update({ phase: undefined, preview: undefined, error: 'branch_missing' })
@@ -317,14 +326,18 @@ export function createCloudSession(input: CloudProject, invoke: Invoke,
     }
     update({ phase: 'pushing', preview: undefined, notice: undefined })
     try {
-      const target = await invoke<Target>('trigger_cloud_build', { ...project, expectedHead, ...(project.target ? { expectedBranch: branch } : {}) })
+      const target = await invoke<Target>('trigger_cloud_build', { ...project, version, expectedHead, ...(project.target ? { expectedBranch: branch } : {}) })
       if (generation !== id) return
       const run = { ...target, ...selection, owner: project.owner, repo: project.repo }
       remainingLookups = 13
-      update({ phase: undefined, run, result: undefined, polling: true })
+      update({ phase: undefined, run, result: undefined, polling: true, retryVersion: undefined })
       void refresh()
     } catch (reason) {
-      if (generation === id) update({ phase: undefined, error: cloudError(reason) })
+      if (generation === id) {
+        const error = cloudError(reason)
+        const retryVersion = RETRYABLE_RELEASE_ERRORS.has(error) ? version : error === 'tag_exists' ? undefined : state.retryVersion
+        update({ phase: undefined, error, retryVersion })
+      }
     }
   }
 

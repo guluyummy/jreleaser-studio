@@ -98,6 +98,7 @@ export async function runWorkflow(action: Action, steps: {
   check: () => Promise<CheckRepoResult>
   confirmRepair: (state: CheckRepoResult) => Promise<boolean>
   ensure: () => Promise<boolean>
+  checkTag?: () => Promise<void>
   confirmRelease: () => Promise<boolean>
   run: (dryRun: boolean) => Promise<void>
 }) {
@@ -112,6 +113,7 @@ export async function runWorkflow(action: Action, steps: {
       if (!repoReady(await steps.check())) return false
     }
     if (action === 'prepare') return true
+    if (steps.checkTag) await steps.checkTag()
     if (!(await steps.confirmRelease())) return false
   }
   await steps.run(action === 'dryRun')

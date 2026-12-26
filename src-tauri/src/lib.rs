@@ -25,6 +25,7 @@ pub fn run() {
             vault::delete_secret,
             github::verify_github_token,
             cloud_build::check_cloud_build_ready,
+            cloud_build::check_release_tag_absent,
             cloud_build::trigger_cloud_build,
             cloud_build::generate_cloud_workflow_template,
             cloud_build::status::get_cloud_build_status,

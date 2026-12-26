@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -23,6 +23,10 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
   const [cancelling, setCancelling] = useState(false)
+  const [activeAction, setActiveAction] = useState<Action | null>(null)
+  const activeActionRef = useRef<Action | null>(null)
+  const [retryVersion, setRetryVersion] = useState<string | null>(null)
+  const retryVersionRef = useRef<string | null>(null)
   const [runDryRun, setRunDryRun] = useState<boolean | null>(null)
   const [outcome, setOutcome] = useState<RunReleaseResult | null>(null)
   const { logs, resetLogs, appendSystemLog, panel } = useReleaseLogs()
@@ -33,6 +37,12 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
   const ownerRepoFilled = Boolean(owner && repo)
   const destination = owner + '/' + repo
   const disabled = busy || staging || !config.projectDir.trim() || draft !== null
+  const publishing = activeAction === 'publish'
+
+  useEffect(() => {
+    retryVersionRef.current = null
+    setRetryVersion(null)
+  }, [config.projectDir, owner, repo])
 
   async function onCheck() {
     setChecking(true)
@@ -48,7 +58,7 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
     }
   }
 
-  async function execute(dryRun: boolean) {
+  async function execute(dryRun: boolean, releaseVersion?: string) {
     setRunning(true)
     setCancelling(false)
     setOutcome(null)
@@ -66,9 +76,20 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
         // 取消不弹红色失败通知：以灰字说明行呈现，并保持节点失败态（不标 done）。
         setError(tpl.cancelledNotice)
       } else if (!result.success) {
+        if (!dryRun && releaseVersion) {
+          retryVersionRef.current = releaseVersion
+          setRetryVersion(releaseVersion)
+        }
         setError(tpl.failedNotice(String(result.code ?? t.common.unknown)))
+      } else if (!dryRun) {
+        retryVersionRef.current = null
+        setRetryVersion(null)
       }
     } catch (e) {
+      if (!dryRun && releaseVersion) {
+        retryVersionRef.current = releaseVersion
+        setRetryVersion(releaseVersion)
+      }
       setOutcome({ success: false, code: null })
       setError(errMsg(e))
     } finally {
@@ -105,10 +126,13 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
   }
 
   async function start(action: Action) {
-    if (disabled || (action !== 'dryRun' && (!ownerRepoFilled || blocked))) return
+    if (activeActionRef.current || disabled || (action !== 'dryRun' && (!ownerRepoFilled || blocked))) return
+    activeActionRef.current = action
+    setActiveAction(action)
     setBusy(true)
     setError('')
     clearEnsureError()
+    const targetVersion = action === 'publish' ? (retryVersionRef.current ?? config.version.trim()) : config.version.trim()
     try {
       const completed = await runWorkflow(action, {
         stagingFailed, isDirty, configExists,
@@ -128,21 +152,49 @@ export function useRelease(mode: 'cloud' | 'local', owner: string, repo: string)
           repoMissingItems(state, env).join(', ') || env.unknownStatus,
         ), { title: env.confirmTitle, kind: 'warning' }),
         ensure: async () => { await verifyDisk(); return runEnsure() },
-        confirmRelease: () => ask(withProjectVersion(tpl.releaseConfirmMessage(config.projectDir, destination), t.project.versionLabel, config), {
+        checkTag: action === 'publish' ? async () => {
+          try {
+            await invoke<string>('check_release_tag_absent', {
+              projectDir: config.projectDir,
+              owner,
+              repo,
+              version: targetVersion,
+            })
+          } catch (reason) {
+            const code = typeof reason === 'string' ? reason : ''
+            if (code === 'tag_exists') {
+              retryVersionRef.current = null
+              setRetryVersion(null)
+              throw new Error(tpl.tagExistsError('v' + targetVersion.replace(/^v/, '')))
+            }
+            if (code === 'network') {
+              retryVersionRef.current = targetVersion
+              setRetryVersion(targetVersion)
+              throw new Error(tpl.tagCheckNetworkError(targetVersion))
+            }
+            const msg = Object.hasOwn(t.cloudBuild.errors, code)
+              ? t.cloudBuild.errors[code as keyof typeof t.cloudBuild.errors]
+              : errMsg(reason)
+            throw new Error(msg)
+          }
+        } : undefined,
+        confirmRelease: () => ask(withProjectVersion(tpl.releaseConfirmMessage(config.projectDir, destination), t.project.versionLabel, { ...config, version: targetVersion }), {
           title: tpl.releaseConfirmTitle, kind: 'warning',
         }),
-        run: async dryRun => { await verifyDisk(); await execute(dryRun) },
+        run: async dryRun => { await verifyDisk(); await execute(dryRun, dryRun ? undefined : targetVersion) },
       })
       if (!completed) setError(env.abortedNotice)
     } catch (error) {
       setError(error instanceof Error ? error.message : env.confirmUnavailable)
     } finally {
+      activeActionRef.current = null
+      setActiveAction(null)
       setBusy(false)
     }
   }
 
   return {
-    ensuring, blocked, status, logs, panel, outcome, running, cancelling,
+    ensuring, blocked, status, logs, panel, outcome, running, cancelling, publishing, retryVersion,
     disabled, ownerRepoFilled, showGitHubButton, checking, version, error,
     start, onCancel, onCheck, onOpenGitHub,
   }
